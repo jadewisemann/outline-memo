@@ -51,3 +51,7 @@ _Avoid_: 위키 링크, 내부 링크
 **Journal Page**:
 날짜를 이름으로 가진 **Page**로, 저널 **Plugin**이 날마다 만든다.
 _Avoid_: 데일리 노트, 일지
+
+**Backlink**:
+지금 보는 **Page**를 가리키는 **Page Link**가 들어 있는, 다른 **Page**의 **Block**.
+_Avoid_: 역참조, 연결된 참조
