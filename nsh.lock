@@ -1,0 +1,11 @@
+{
+  "version": 2,
+  "packages": [
+    {
+      "name": "outline-core",
+      "version": "0.1.0",
+      "path": "ext/outline-core",
+      "module": "outline-core"
+    }
+  ]
+}
