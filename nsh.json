@@ -1,0 +1,11 @@
+{
+  "name": "outline-memo",
+  "id": "com.jadewisemann.outline-memo",
+  "version": "0.1.0",
+  "build": 1,
+  "dependencies": {
+    "outline-core": {
+      "path": "ext/outline-core"
+    }
+  }
+}
