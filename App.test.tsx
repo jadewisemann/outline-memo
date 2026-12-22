@@ -6,7 +6,8 @@ let count = 0;
 const newVault = () => `.nsh/test-vaults/${Date.now()}-${count++}.db`;
 
 async function openVault(lastVault: string, lastPage?: string) {
-  const app = await open("./App.tsx", { storage: lastPage ? { lastVault, lastPage } : { lastVault } });
+  const storage: Record<string, string> = lastPage ? { lastVault, lastPage } : { lastVault };
+  const app = await open("./App.tsx", { storage });
   await app.waitFor("id:page");
   await app.keyboard.press("mod+down");
   return app;
@@ -57,6 +58,14 @@ test("Enter 한 번은 실행 취소 한 번으로 되돌아간다", async () =>
   expect(lines(app)).toEqual(["- 하나"]);
 });
 
+test("문장 부호 뒤에서도 Enter만 실행 취소된다", async () => {
+  const { app } = await openWith("- ");
+  await app.type("id:page", "끝.");
+  await app.keyboard.press("enter");
+  await app.keyboard.press("mod+z");
+  expect(lines(app)).toEqual(["- 끝."]);
+});
+
 // macOS에서 한글을 조합하는 중에 누른 Enter는 키 등록을 거치지 않고 글자로 들어온다.
 test("입력기를 거쳐 들어온 줄바꿈도 새 Block이 된다", async () => {
   const { app, path } = await openWith("- 하나\n  - ");
@@ -64,6 +73,142 @@ test("입력기를 거쳐 들어온 줄바꿈도 새 Block이 된다", async () 
   await app.type("id:page", "다음");
   expect(lines(app)).toEqual(["- 하나", "  - 한글", "  - 다음"]);
   expect(saved(path)).toBe("- 하나\n  - 한글\n  - 다음");
+});
+
+test("입력기를 거친 줄바꿈도 실행 취소 한 번으로 되돌아간다", async () => {
+  const { app, path } = await openWith("- 하나");
+  await app.type("id:page", "\n");
+  expect(lines(app)).toEqual(["- 하나", "- "]);
+  await app.keyboard.press("mod+z");
+  expect(lines(app)).toEqual(["- 하나"]);
+  await app.keyboard.press("mod+shift+z");
+  expect(lines(app)).toEqual(["- 하나", "- "]);
+  expect(saved(path)).toBe("- 하나\n- ");
+});
+
+test("문장 부호 뒤에 입력기로 들어온 줄바꿈도 글자를 지우지 않는다", async () => {
+  const { app, path } = await openWith("- ");
+  await app.type("id:page", "끝.\n");
+  expect(lines(app)).toEqual(["- 끝.", "- "]);
+  expect(saved(path)).toBe("- 끝.\n- ");
+  await app.keyboard.press("mod+z");
+  expect(lines(app)).toEqual(["- 끝."]);
+  expect(saved(path)).toBe("- 끝.");
+});
+
+test("줄바꿈으로 끝나는 글을 붙여 넣어도 내용이 남는다", async () => {
+  const path = newVault();
+  const app = await openVault(path);
+  await app.type("id:page", "가");
+  await app.paste("id:page", { text: "abc\n" });
+  expect(lines(app)).toEqual(["- 가abc", "- "]);
+  expect(saved(path)).toBe("- 가abc\n- ");
+});
+
+test("실행 취소로 돌아온 줄바꿈은 새 Block으로 바꾸지 않는다", async () => {
+  const { app, path } = await openWith("- 가\n  나");
+  await app.keyboard.press("left");
+  await app.keyboard.press("backspace"); // 들여쓴 두 칸
+  await app.keyboard.press("left");
+  await app.keyboard.press("right");
+  await app.keyboard.press("backspace");
+  expect(lines(app)).toEqual(["- 가나"]);
+  await app.keyboard.press("mod+z");
+  expect(lines(app)).toEqual(["- 가", "나"]);
+  await app.keyboard.press("mod+z");
+  expect(lines(app)).toEqual(["- 가", "  나"]);
+  // 되돌릴 것이 없는 실행 취소 뒤에도 입력기의 Enter는 새 Block이 된다.
+  await app.keyboard.press("mod+z");
+  await app.keyboard.press("mod+down");
+  await app.type("id:page", "\n");
+  expect(lines(app)).toEqual(["- 가", "  나", "- "]);
+  expect(saved(path)).toBe("- 가\n  나\n- ");
+});
+
+test("Shift+Enter로 Block 하나에 여러 줄을 쓴다", async () => {
+  const { app, path } = await openWith("- 하나\n  - 둘");
+  await app.keyboard.press("shift+enter");
+  await app.type("id:page", "둘째 줄");
+  await app.keyboard.press("enter");
+  await app.type("id:page", "셋");
+  expect(lines(app)).toEqual(["- 하나", "  - 둘", "    둘째 줄", "  - 셋"]);
+  expect(saved(path)).toBe("- 하나\n  - 둘\n    둘째 줄\n  - 셋");
+});
+
+test("Tab과 Shift+Tab이 자식과 함께 들여쓰고 내어쓴다", async () => {
+  const before = ["- 하나", "- 둘", "  - 자식"];
+  const { app, path } = await openWith(before.join("\n"));
+  await app.keyboard.press("up");
+  await app.keyboard.press("tab");
+  const indented = ["- 하나", "  - 둘", "    - 자식"];
+  expect(lines(app)).toEqual(indented);
+  expect(saved(path)).toBe(indented.join("\n"));
+  await app.keyboard.press("shift+tab");
+  expect(lines(app)).toEqual(before);
+  await app.keyboard.press("mod+z");
+  expect(lines(app)).toEqual(indented);
+  await app.keyboard.press("mod+z");
+  expect(lines(app)).toEqual(before);
+  expect(saved(path)).toBe(before.join("\n"));
+});
+
+test("들여쓸 수 없으면 Tab은 아무것도 바꾸지 않는다", async () => {
+  const { app } = await openWith("- 하나");
+  await app.keyboard.press("tab");
+  expect(lines(app)).toEqual(["- 하나"]);
+});
+
+test("Alt+Shift+위아래가 자식과 함께 Block을 옮기고 커서가 따라간다", async () => {
+  const before = ["- 하나", "  - 자식", "- 둘", "  - 자식"];
+  const { app, path } = await openWith(before.join("\n"));
+  await app.keyboard.press("up");
+  await app.keyboard.press("alt+shift+up");
+  await app.type("id:page", "!");
+  const moved = ["- 둘!", "  - 자식", "- 하나", "  - 자식"];
+  expect(lines(app)).toEqual(moved);
+  await app.keyboard.press("alt+shift+down");
+  expect(lines(app)).toEqual(["- 하나", "  - 자식", "- 둘!", "  - 자식"]);
+  await app.keyboard.press("mod+z");
+  expect(lines(app)).toEqual(moved);
+  expect(saved(path)).toBe(moved.join("\n"));
+});
+
+test("이어서 누른 키도 차례대로 적용된다", async () => {
+  const { app, path } = await openWith("- 하나\n- 둘\n- 셋");
+  await app.keyboard.press("tab");
+  await app.keyboard.press("alt+shift+up");
+  await app.keyboard.press("shift+tab");
+  await app.keyboard.press("alt+shift+up");
+  await app.keyboard.press("enter");
+  await app.type("id:page", "넷");
+  const after = ["- 하나", "- 셋", "- 넷", "- 둘"];
+  expect(lines(app)).toEqual(after);
+  expect(saved(path)).toBe(after.join("\n"));
+});
+
+// Vault를 미리 채우지 않으므로 `--target macos`에서도 돈다.
+test("빈 Page에서 키만으로 구조를 만들고 다시 연다", async () => {
+  const path = newVault();
+  const app = await openVault(path);
+  await app.type("id:page", "one");
+  await app.keyboard.press("enter");
+  await app.type("id:page", "two");
+  await app.keyboard.press("tab");
+  await app.keyboard.press("shift+enter");
+  await app.type("id:page", "more");
+  await app.keyboard.press("enter");
+  await app.type("id:page", "three");
+  await app.waitFor("text:  - three");
+  await app.keyboard.press("alt+shift+up");
+  await app.keyboard.press("shift+tab");
+  await app.waitFor("text:- three");
+  const after = ["- one", "- three", "  - two", "    more"];
+  expect(lines(app)).toEqual(after);
+  await app.keyboard.press("mod+z");
+  await app.waitFor("text:  - three");
+  await app.keyboard.press("mod+shift+z");
+  await app.waitFor("text:- three");
+  expect(lines(await openVault(path))).toEqual(after);
 });
 
 test("앱을 다시 열면 마지막 Vault와 Page, 내용이 그대로 열린다", async () => {

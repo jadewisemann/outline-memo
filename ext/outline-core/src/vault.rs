@@ -206,4 +206,29 @@ mod tests {
         vault.save(&page.id, &outline).unwrap();
         assert_eq!(vault.load(&page.id).unwrap().blocks(), outline.blocks());
     }
+
+    #[test]
+    fn moved_blocks_with_the_same_text_keep_their_ids() {
+        use crate::command::{Command, Position, Selection, apply, run};
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut vault = Vault::open(&dir.path().join("v.db")).unwrap();
+        let page = vault.create_page("메모").unwrap();
+        let mut outline = Outline::default();
+        outline.update("- 같음\n  - 자식\n- 같음\n  - 자식");
+        vault.save(&page.id, &outline).unwrap();
+        let ids: Vec<String> = outline.blocks().iter().map(|b| b.id.clone()).collect();
+
+        let at = Position { line: 2, column: 2 };
+        for (command, order) in [(Command::MoveUp, [2, 3, 0, 1]), (Command::Indent, [2, 3, 0, 1])] {
+            let text = outline.to_text();
+            let change = run(command, &text, Selection { anchor: at, head: at }).unwrap();
+            outline.rearrange(&apply(&text, &change.edits), &change.order.unwrap());
+            vault.save(&page.id, &outline).unwrap();
+            let saved = vault.load(&page.id).unwrap();
+            assert_eq!(saved.blocks(), outline.blocks());
+            let now: Vec<&String> = saved.blocks().iter().map(|b| &b.id).collect();
+            assert_eq!(now, order.map(|o| &ids[o]), "{command:?}");
+        }
+    }
 }

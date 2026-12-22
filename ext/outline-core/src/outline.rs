@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 /// 들여쓰기 한 단계의 칸 수.
 pub const INDENT: usize = 2;
-const BULLET: &str = "- ";
+pub(crate) const BULLET: &str = "- ";
 
 /// Page 안에 보이는 순서대로 놓인 Block 하나.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -55,7 +55,7 @@ impl Outline {
     pub fn update(&mut self, text: &str) {
         let next = parse(text);
         let old = std::mem::take(&mut self.blocks);
-        let same = |b: &Block, p: &(usize, String)| b.depth == p.0 && b.text == p.1;
+        let same = |b: &Block, p: &Parsed| b.depth == p.depth && b.text == p.text;
 
         let head = old.iter().zip(&next).take_while(|(b, p)| same(b, p)).count();
         let tail = old[head..]
@@ -80,7 +80,7 @@ impl Outline {
             by_text.entry(&old[i].text).or_default().push(i);
         }
         for i in head..next_end {
-            if let Some(o) = by_text.get_mut(next[i].1.as_str()).and_then(Vec::pop) {
+            if let Some(o) = by_text.get_mut(next[i].text.as_str()).and_then(Vec::pop) {
                 used[o] = true;
                 ids[i] = Some(old[o].id.clone());
             }
@@ -95,7 +95,21 @@ impl Outline {
         self.blocks = next
             .into_iter()
             .zip(ids)
-            .map(|((depth, text), id)| Block { id: id.unwrap_or_else(new_id), depth, text })
+            .map(|(p, id)| Block { id: id.unwrap_or_else(new_id), depth: p.depth, text: p.text })
+            .collect();
+    }
+
+    /// Block의 수가 그대로인 변경을 받아들인다. `order[i]`는 새 텍스트의 i번째 Block이
+    /// 지금 몇 번째인지다. 내용이 같은 Block이 여럿이어도 ID가 섞이지 않는다.
+    pub fn rearrange(&mut self, text: &str, order: &[usize]) {
+        let next = parse(text);
+        if next.len() != order.len() || order.len() != self.blocks.len() {
+            return self.update(text);
+        }
+        self.blocks = next
+            .into_iter()
+            .zip(order)
+            .map(|(p, &o)| Block { id: self.blocks[o].id.clone(), depth: p.depth, text: p.text })
             .collect();
     }
 }
@@ -105,86 +119,42 @@ pub fn new_id() -> String {
     uuid::Uuid::now_v7().to_string()
 }
 
-fn indent_of(line: &str) -> usize {
+pub(crate) fn indent_of(line: &str) -> usize {
     line.len() - line.trim_start_matches(' ').len()
 }
 
 /// `- `로 시작하는 줄이면 깊이와 내용.
-fn bullet(line: &str) -> Option<(usize, &str)> {
+pub(crate) fn bullet(line: &str) -> Option<(usize, &str)> {
     let indent = indent_of(line);
     let rest = &line[indent..];
     let text = rest.strip_prefix(BULLET).or_else(|| (rest == "-").then_some(""))?;
     Some((indent / INDENT, text))
 }
 
-fn parse(text: &str) -> Vec<(usize, String)> {
-    let mut out: Vec<(usize, String)> = Vec::new();
-    for line in text.split('\n') {
+/// 텍스트에서 읽은 Block 하나.
+pub(crate) struct Parsed {
+    pub depth: usize,
+    pub text: String,
+    /// 첫 줄과 마지막 줄.
+    pub first: usize,
+    pub last: usize,
+}
+
+pub(crate) fn parse(text: &str) -> Vec<Parsed> {
+    let mut out: Vec<Parsed> = Vec::new();
+    for (n, line) in text.split('\n').enumerate() {
         if let Some((depth, text)) = bullet(line) {
-            out.push((depth, text.to_owned()));
-        } else if let Some((depth, text)) = out.last_mut() {
-            let strip = indent_of(line).min((*depth + 1) * INDENT);
-            text.push('\n');
-            text.push_str(&line[strip..]);
+            out.push(Parsed { depth, text: text.to_owned(), first: n, last: n });
+        } else if let Some(block) = out.last_mut() {
+            let strip = indent_of(line).min((block.depth + 1) * INDENT);
+            block.text.push('\n');
+            block.text.push_str(&line[strip..]);
+            block.last = n;
         } else {
-            out.push((0, line.to_owned()));
+            out.push(Parsed { depth: 0, text: line.to_owned(), first: n, last: n });
         }
     }
     out
-}
-
-/// `line`번째 줄이 속한 Block과 같은 깊이로 새 Block을 시작하는 글자.
-fn new_block_prefix(text: &str, line: usize) -> String {
-    let lines: Vec<&str> = text.split('\n').take(line + 1).collect();
-    let depth = lines.iter().rev().find_map(|l| bullet(l)).map_or(0, |(d, _)| d);
-    format!("{}{BULLET}", " ".repeat(depth * INDENT))
-}
-
-/// 편집기 텍스트의 한 자리에 넣을 글자. 칸은 UTF-16 단위다.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Insertion {
-    pub line: usize,
-    pub column: usize,
-    pub text: String,
-}
-
-/// (`line`, `column`)에서 Enter를 눌렀을 때 새 Block을 만드는 글자와 넣을 자리.
-pub fn enter(text: &str, line: usize, column: usize) -> Insertion {
-    let prefix = new_block_prefix(text, line);
-    let on_bullet = text.split('\n').nth(line).and_then(bullet).is_some();
-    if on_bullet && column < prefix.len() {
-        Insertion { line, column: 0, text: format!("{prefix}\n") }
-    } else {
-        Insertion { line, column, text: format!("\n{prefix}") }
-    }
-}
-
-/// 편집기가 스스로 줄을 바꿨으면, 그 줄을 새 Block으로 만들 글자.
-///
-/// macOS에서 한글을 조합하는 중에 누른 Enter는 앱의 키 등록을 거치지 않고 편집기의
-/// 줄바꿈으로 들어온다. 조합하던 글자와 함께 한 번에 들어올 수도 있다.
-pub fn block_for_newline(prev: &str, next: &str) -> Option<Insertion> {
-    let added_len = next.len().checked_sub(prev.len()).filter(|n| *n > 0)?;
-    // 뒤에서부터 맞춘다. 이미 있던 줄바꿈 앞에서 줄을 바꿔도 새로 생긴 줄을 가리킨다.
-    let mut suffix = prev
-        .bytes()
-        .rev()
-        .zip(next.bytes().rev())
-        .take_while(|(a, b)| a == b)
-        .count();
-    while !prev.is_char_boundary(prev.len() - suffix) || !next.is_char_boundary(next.len() - suffix) {
-        suffix -= 1;
-    }
-    let start = prev.len() - suffix;
-    if !next.starts_with(&prev[..start]) {
-        return None;
-    }
-    let typed = next[start..start + added_len].strip_suffix('\n')?;
-    if typed.contains('\n') {
-        return None;
-    }
-    let line = next[..start + added_len].matches('\n').count();
-    Some(Insertion { line, column: 0, text: new_block_prefix(next, line - 1) })
 }
 
 #[cfg(test)]
@@ -241,35 +211,4 @@ mod tests {
         assert_eq!(ids(&o), [before[0].clone(), before[2].clone()]);
     }
 
-    fn at(line: usize, text: &str) -> Option<Insertion> {
-        Some(Insertion { line, column: 0, text: text.to_owned() })
-    }
-
-    #[test]
-    fn enter_before_the_bullet_starts_a_block_above() {
-        let text = "- 가\n  - 나\n    다";
-        assert_eq!(enter(text, 1, 5).text, "\n  - ");
-        assert_eq!(enter(text, 2, 0).text, "\n  - ");
-        assert_eq!(enter(text, 1, 0), at(1, "  - \n").unwrap());
-        assert_eq!(enter(text, 1, 3), at(1, "  - \n").unwrap());
-        assert_eq!(enter(text, 1, 4).text, "\n  - ");
-    }
-
-    #[test]
-    fn a_newline_from_the_editor_starts_a_block() {
-        assert_eq!(block_for_newline("- 한글", "- 한글\n"), at(1, "- "));
-        assert_eq!(block_for_newline("  - 한", "  - 한\n"), at(1, "  - "));
-        // 다음 줄이 이미 있을 때, Block 가운데에서, 글자와 함께 들어올 때.
-        assert_eq!(block_for_newline("- 가\n- 나", "- 가\n\n- 나"), at(1, "- "));
-        assert_eq!(block_for_newline("- 가나", "- 가\n나"), at(1, "- "));
-        assert_eq!(block_for_newline("- ", "- 한\n"), at(1, "- "));
-    }
-
-    #[test]
-    fn other_edits_do_not_start_a_block() {
-        assert_eq!(block_for_newline("- 가", "- 가\n- "), None);
-        assert_eq!(block_for_newline("- 가", "- 가나"), None);
-        assert_eq!(block_for_newline("- 가\n- 나", "- 가"), None);
-        assert_eq!(block_for_newline("- 가", "- 가\n나\n"), None);
-    }
 }
