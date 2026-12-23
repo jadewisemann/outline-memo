@@ -6,6 +6,7 @@ use std::{
     path::Path,
 };
 
+use unicode_normalization::UnicodeNormalization;
 use rusqlite::{Connection, OptionalExtension, Result, functions::FunctionFlags, params, params_from_iter};
 
 use crate::{
@@ -128,7 +129,7 @@ pub struct Trashed {
 
 /// 이름을 비교할 때 쓰는 모양. 대소문자와 앞뒤 공백만 다른 이름은 같은 이름이다.
 pub fn name_key(name: &str) -> String {
-    name.trim().to_lowercase()
+    name.trim().nfc().collect::<String>().to_lowercase()
 }
 
 /// Page 이름으로 쓸 수 있게 앞뒤 공백을 뗀 이름.
@@ -139,6 +140,10 @@ fn valid_name(name: &str) -> Outcome<&str> {
     }
     if name.contains("[[") || name.contains("]]") || name.contains(['\n', '\r']) {
         return Err(Error::Refused("이름에 [[, ]], 줄바꿈은 쓸 수 없다".to_owned()));
+    }
+    // `[[a]]]`에서는 이름이 어디서 끝나는지 알 수 없다.
+    if name.ends_with(']') {
+        return Err(Error::Refused("이름은 ]로 끝날 수 없다".to_owned()));
     }
     Ok(name)
 }
@@ -645,6 +650,15 @@ mod tests {
         drop(vault);
         let names: Vec<_> = Vault::open(&path).unwrap().pages().unwrap().into_iter().map(|p| p.name).collect();
         assert_eq!(names, ["나"]);
+    }
+
+    #[test]
+    fn names_match_however_they_are_composed() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut vault = Vault::open(&dir.path().join("v.db")).unwrap();
+        let page = vault.create_page("\u{1100}\u{1161}", &Place::root()).unwrap();
+        assert_eq!(vault.page_named("\u{ac00}").unwrap(), Some(page));
+        assert!(matches!(vault.create_page("배열 a[0]", &Place::root()), Err(Error::Refused(_))));
     }
 
     #[test]

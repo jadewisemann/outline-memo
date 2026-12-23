@@ -145,14 +145,17 @@ fn write(file: &File) -> String {
     format!("{out}---\n{}\n", file.body)
 }
 
-/// front matter가 없으면 파일 이름 `stem`이 Page의 이름이다.
+/// 내보낸 것과 같은 front matter가 없으면 글 전체가 본문이고, 파일 이름 `stem`이 Page의 이름이다.
 fn read(text: &str, stem: &str) -> File {
     let text = text.trim_start_matches('\u{feff}').replace("\r\n", "\n");
     let mut file = File { name: stem.to_owned(), folders: Vec::new(), body: String::new() };
-    let (head, body) = match text.strip_prefix("---\n").and_then(|rest| rest.split_once("\n---\n")) {
-        Some((head, body)) => (head, body),
-        None => ("", text.as_str()),
+    // 다른 앱의 front matter나 구분선이면 읽지 못한 줄을 버리지 않고 본문으로 남긴다.
+    let ours = |head: &str| {
+        head.starts_with("name:")
+            && head.lines().all(|l| ["name:", "folders:", "  - "].iter().any(|start| l.starts_with(start)))
     };
+    let front = text.strip_prefix("---\n").and_then(|rest| rest.split_once("\n---\n"));
+    let (head, body) = front.filter(|(head, _)| ours(head)).unwrap_or(("", &text));
     let unquote = |value: &str| serde_json::from_str(value.trim()).unwrap_or_else(|_| value.trim().to_owned());
     let mut in_folders = false;
     for line in head.lines() {
@@ -230,6 +233,14 @@ mod tests {
         assert_eq!(to.pages().unwrap().len(), 6);
         assert!(to.page_named("a?b (2)").unwrap().is_some());
         assert_eq!(to.tree(tree::folders).unwrap().len(), 3);
+    }
+
+    #[test]
+    fn other_front_matter_stays_in_the_text() {
+        for text in ["---\n첫 문단\n---\n둘째 문단", "---\nname: a\ntags: b\n---\n글"] {
+            let file = read(text, "파일");
+            assert_eq!((file.name.as_str(), file.body.as_str()), ("파일", text));
+        }
     }
 
     #[test]
