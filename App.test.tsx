@@ -9,7 +9,9 @@ async function openVault(lastVault: string, lastPage?: string) {
   const storage: Record<string, string> = lastPage ? { lastVault, lastPage } : { lastVault };
   const app = await open("./App.tsx", { storage });
   await app.waitFor("id:page");
-  await app.keyboard.press("mod+down");
+  await app.keyboard.press("cmd+right");
+  for (const _ of lines(app)) await app.keyboard.press("down");
+  await app.keyboard.press("cmd+right");
   return app;
 }
 /** `body`가 이미 저장된 Vault를 연다. */
@@ -22,6 +24,8 @@ async function openWith(body: string) {
 }
 const saved = (path: string) => new Vault(path).openPage().text;
 const lines = (app: App) => app.texts();
+/** 접힌 줄과 접기 표시를 뺀, 보이는 줄. */
+const shown = (app: App) => app.texts().filter((t) => !/^[\s⋯⌄›]*$/.test(t)).map((t) => t.replace(/ ⋯ ?$/, ""));
 
 test("새 Vault는 빈 Block 하나로 시작한다", async () => {
   const app = await openVault(newVault());
@@ -119,7 +123,8 @@ test("실행 취소로 돌아온 줄바꿈은 새 Block으로 바꾸지 않는�
   expect(lines(app)).toEqual(["- 가", "  나"]);
   // 되돌릴 것이 없는 실행 취소 뒤에도 입력기의 Enter는 새 Block이 된다.
   await app.keyboard.press("mod+z");
-  await app.keyboard.press("mod+down");
+  await app.keyboard.press("down");
+  await app.keyboard.press("down");
   await app.type("id:page", "\n");
   expect(lines(app)).toEqual(["- 가", "  나", "- "]);
   expect(saved(path)).toBe("- 가\n  나\n- ");
@@ -209,6 +214,48 @@ test("빈 Page에서 키만으로 구조를 만들고 다시 연다", async () =
   await app.keyboard.press("mod+shift+z");
   await app.waitFor("text:- three");
   expect(lines(await openVault(path))).toEqual(after);
+});
+
+test("Cmd+위로 자식을 접고 Cmd+아래로 펼치며, 다시 열어도 유지된다", async () => {
+  const { app, path } = await openWith("- 가\n  둘째 줄\n  - 자식\n    - 손자\n- 나");
+  for (let n = 0; n < 4; n++) await app.keyboard.press("up");
+  await app.keyboard.press("mod+up");
+  const folded = ["- 가", "  둘째 줄", "- 나"];
+  expect(shown(app)).toEqual(folded);
+  const again = await openVault(path);
+  expect(shown(again)).toEqual(folded);
+  await again.keyboard.press("up");
+  await again.keyboard.press("mod+down");
+  expect(shown(again)).toEqual(["- 가", "  둘째 줄", "  - 자식", "    - 손자", "- 나"]);
+  expect(saved(path)).toBe("- 가\n  둘째 줄\n  - 자식\n    - 손자\n- 나");
+});
+
+test("접힌 Block을 고치거나 옮겨도 접힌 채로 남는다", async () => {
+  const { app, path } = await openWith("- 가\n- 나\n  - 자식");
+  await app.keyboard.press("up");
+  await app.keyboard.press("mod+up");
+  await app.type("id:page", "!");
+  expect(shown(app)).toEqual(["- 가", "- 나!"]);
+  await app.keyboard.press("alt+shift+up");
+  expect(shown(app)).toEqual(["- 나!", "- 가"]);
+  await app.keyboard.press("mod+z");
+  expect(shown(app)).toEqual(["- 가", "- 나!"]);
+  await app.keyboard.press("enter");
+  await app.type("id:page", "다");
+  expect(shown(app)).toEqual(["- 가", "- 나!", "- 다"]);
+  expect(saved(path)).toBe("- 가\n- 나!\n  - 자식\n- 다");
+  expect(shown(await openVault(path))).toEqual(["- 가", "- 나!", "- 다"]);
+});
+
+test("접힌 Block의 자식이 되면 펼쳐진다", async () => {
+  const { app } = await openWith("- 가\n  - 자식\n- 나");
+  await app.keyboard.press("up");
+  await app.keyboard.press("up");
+  await app.keyboard.press("mod+up");
+  await app.keyboard.press("down");
+  await app.keyboard.press("tab");
+  await app.type("id:page", "!");
+  expect(shown(app)).toEqual(["- 가", "  - 자식", "  - 나!"]);
 });
 
 test("앱을 다시 열면 마지막 Vault와 Page, 내용이 그대로 열린다", async () => {

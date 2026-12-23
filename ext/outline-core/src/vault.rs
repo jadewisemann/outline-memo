@@ -10,7 +10,10 @@ use rusqlite::{Connection, OptionalExtension, Result, params};
 
 use crate::outline::{Block, Outline, new_id};
 
-const SCHEMA: &str = "
+/// Vault의 구조를 한 단계씩 만든다. `user_version`은 지금까지 적용한 단계의 수다.
+/// 이미 쓰고 있는 Vault가 있으므로 있던 단계는 고치지 않고 뒤에 더한다.
+const MIGRATIONS: &[&str] = &[
+    "
 CREATE TABLE page (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL
@@ -23,8 +26,9 @@ CREATE TABLE block (
     text TEXT NOT NULL
 );
 CREATE INDEX block_page ON block (page_id);
-PRAGMA user_version = 1;
-";
+",
+    "ALTER TABLE block ADD COLUMN folded INTEGER NOT NULL DEFAULT 0;",
+];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Page {
@@ -38,6 +42,7 @@ struct Row {
     parent: Option<String>,
     position: u32,
     text: String,
+    folded: bool,
 }
 
 pub struct Vault {
@@ -53,10 +58,13 @@ impl Vault {
         }
         let mut db = Connection::open(path)?;
         db.pragma_update(None, "foreign_keys", true)?;
-        let version: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
-        if version == 0 {
+        let applied: usize = db.pragma_query_value(None, "user_version", |r| r.get::<_, u32>(0))? as usize;
+        if applied < MIGRATIONS.len() {
             let tx = db.transaction()?;
-            tx.execute_batch(SCHEMA)?;
+            for step in &MIGRATIONS[applied..] {
+                tx.execute_batch(step)?;
+            }
+            tx.pragma_update(None, "user_version", MIGRATIONS.len() as u32)?;
             tx.commit()?;
         }
         Ok(Vault { db })
@@ -82,25 +90,27 @@ impl Vault {
     }
 
     pub fn load(&self, page: &str) -> Result<Outline> {
-        let mut children: HashMap<Option<String>, Vec<(String, String)>> = HashMap::new();
+        let mut children: HashMap<Option<String>, Vec<Block>> = HashMap::new();
         let mut select = self.db.prepare_cached(
-            "SELECT parent_id, id, text FROM block WHERE page_id = ?1 ORDER BY position",
+            "SELECT parent_id, id, text, folded FROM block WHERE page_id = ?1 ORDER BY position",
         )?;
-        let rows = select.query_map([page], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?))))?;
+        let rows = select.query_map([page], |r| {
+            Ok((r.get(0)?, Block { id: r.get(1)?, depth: 0, text: r.get(2)?, folded: r.get(3)? }))
+        })?;
         for row in rows {
             let (parent, block) = row?;
             children.entry(parent).or_default().push(block);
         }
         let mut blocks = Vec::new();
-        let mut stack: Vec<(usize, (String, String))> = Vec::new();
+        let mut stack: Vec<(usize, Block)> = Vec::new();
         let mut push = |stack: &mut Vec<_>, depth, parent| {
             let next = children.remove(&parent).unwrap_or_default();
             stack.extend(next.into_iter().rev().map(|b| (depth, b)));
         };
         push(&mut stack, 0, None);
-        while let Some((depth, (id, text))) = stack.pop() {
-            push(&mut stack, depth + 1, Some(id.clone()));
-            blocks.push(Block { id, depth, text });
+        while let Some((depth, block)) = stack.pop() {
+            push(&mut stack, depth + 1, Some(block.id.clone()));
+            blocks.push(Block { depth, ..block });
         }
         Ok(Outline::new(blocks))
     }
@@ -110,23 +120,30 @@ impl Vault {
         let tx = self.db.transaction()?;
         {
             let mut select = tx.prepare_cached(
-                "SELECT id, parent_id, position, text FROM block WHERE page_id = ?1",
+                "SELECT id, parent_id, position, text, folded FROM block WHERE page_id = ?1",
             )?;
             let saved: HashMap<String, Row> = select
                 .query_map([page], |r| {
-                    Ok((r.get(0)?, Row { parent: r.get(1)?, position: r.get(2)?, text: r.get(3)? }))
+                    let row = Row {
+                        parent: r.get(1)?,
+                        position: r.get(2)?,
+                        text: r.get(3)?,
+                        folded: r.get(4)?,
+                    };
+                    Ok((r.get(0)?, row))
                 })?
                 .collect::<Result<_>>()?;
             let mut write = tx.prepare_cached(
-                "INSERT INTO block (id, page_id, parent_id, position, text)
-                 VALUES (?1, ?2, ?3, ?4, ?5)
+                "INSERT INTO block (id, page_id, parent_id, position, text, folded)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
                  ON CONFLICT (id) DO UPDATE SET
-                     parent_id = excluded.parent_id, position = excluded.position, text = excluded.text",
+                     parent_id = excluded.parent_id, position = excluded.position,
+                     text = excluded.text, folded = excluded.folded",
             )?;
             let rows = rows(outline);
             for (id, row) in &rows {
                 if saved.get(*id) != Some(row) {
-                    write.execute(params![id, page, row.parent, row.position, row.text])?;
+                    write.execute(params![id, page, row.parent, row.position, row.text, row.folded])?;
                 }
             }
             let kept: HashSet<&str> = rows.iter().map(|(id, _)| *id).collect();
@@ -162,7 +179,7 @@ fn rows(outline: &Outline) -> Vec<(&str, Row)> {
             let position = *count;
             *count += 1;
             path.push((b.depth, &b.id, 0));
-            (b.id.as_str(), Row { parent, position, text: b.text.clone() })
+            (b.id.as_str(), Row { parent, position, text: b.text.clone(), folded: b.folded })
         })
         .collect()
 }
@@ -170,6 +187,26 @@ fn rows(outline: &Outline) -> Vec<(&str, Row)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 처음 단계만 적용한 Vault를 지금 앱으로 연다.
+    #[test]
+    fn a_vault_from_the_first_version_opens() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("v.db");
+        let db = Connection::open(&path).unwrap();
+        db.execute_batch(MIGRATIONS[0]).unwrap();
+        db.execute_batch(
+            "INSERT INTO page (id, name) VALUES ('p', '메모');
+             INSERT INTO block (id, page_id, position, text) VALUES ('b', 'p', 0, '있던 글');
+             PRAGMA user_version = 1;",
+        )
+        .unwrap();
+        drop(db);
+        for _ in 0..2 {
+            let vault = Vault::open(&path).unwrap();
+            assert_eq!(vault.load("p").unwrap().to_text(), "- 있던 글");
+        }
+    }
 
     #[test]
     fn a_page_survives_reopening_with_its_ids() {
@@ -179,6 +216,7 @@ mod tests {
         let page = vault.create_page("메모").unwrap();
         let mut outline = Outline::default();
         outline.update("- 하나\n  - 둘\n    이어지는 줄\n    - 셋\n  - 넷\n- 다섯");
+        outline.fold(1, true);
         vault.save(&page.id, &outline).unwrap();
         drop(vault);
 
@@ -222,7 +260,7 @@ mod tests {
         let at = Position { line: 2, column: 2 };
         for (command, order) in [(Command::MoveUp, [2, 3, 0, 1]), (Command::Indent, [2, 3, 0, 1])] {
             let text = outline.to_text();
-            let change = run(command, &text, Selection { anchor: at, head: at }).unwrap();
+            let change = run(command, &text, Selection { anchor: at, head: at }, &[]).unwrap();
             outline.rearrange(&apply(&text, &change.edits), &change.order.unwrap());
             vault.save(&page.id, &outline).unwrap();
             let saved = vault.load(&page.id).unwrap();

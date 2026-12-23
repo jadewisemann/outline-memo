@@ -13,6 +13,16 @@ pub struct Block {
     pub depth: usize,
     /// 여러 줄이면 `\n`으로 잇는다. 들여쓰기와 `- `는 넣지 않는다.
     pub text: String,
+    /// 자식을 접어 두었는지.
+    pub folded: bool,
+}
+
+/// 접으면 `start` 아래로 `end`까지 숨는 줄들.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Fold {
+    pub start: usize,
+    pub end: usize,
+    pub folded: bool,
 }
 
 /// Page 하나의 Block들. 텍스트가 바뀌어도 같은 Block은 ID를 유지한다.
@@ -66,12 +76,13 @@ impl Outline {
             .count();
         let (old_end, next_end) = (old.len() - tail, next.len() - tail);
 
-        let mut ids: Vec<Option<String>> = vec![None; next.len()];
-        for i in 0..head {
-            ids[i] = Some(old[i].id.clone());
+        // 새 Block마다 이어받을 원래 Block.
+        let mut from: Vec<Option<usize>> = vec![None; next.len()];
+        for (i, from) in from.iter_mut().enumerate().take(head) {
+            *from = Some(i);
         }
         for i in 0..tail {
-            ids[next_end + i] = Some(old[old_end + i].id.clone());
+            from[next_end + i] = Some(old_end + i);
         }
 
         let mut used = vec![false; old.len()];
@@ -82,21 +93,25 @@ impl Outline {
         for i in head..next_end {
             if let Some(o) = by_text.get_mut(next[i].text.as_str()).and_then(Vec::pop) {
                 used[o] = true;
-                ids[i] = Some(old[o].id.clone());
+                from[i] = Some(o);
             }
         }
         let mut rest = (head..old_end).filter(|o| !used[*o]);
-        for id in &mut ids[head..next_end] {
-            if id.is_none() {
-                *id = rest.next().map(|o| old[o].id.clone());
+        for from in &mut from[head..next_end] {
+            if from.is_none() {
+                *from = rest.next();
             }
         }
 
         self.blocks = next
             .into_iter()
-            .zip(ids)
-            .map(|(p, id)| Block { id: id.unwrap_or_else(new_id), depth: p.depth, text: p.text })
+            .zip(from)
+            .map(|(p, from)| match from {
+                Some(o) => p.into_block(&old[o]),
+                None => Block { id: new_id(), depth: p.depth, text: p.text, folded: false },
+            })
             .collect();
+        self.drop_empty_folds();
     }
 
     /// Block의 수가 그대로인 변경을 받아들인다. `order[i]`는 새 텍스트의 i번째 Block이
@@ -109,8 +124,85 @@ impl Outline {
         self.blocks = next
             .into_iter()
             .zip(order)
-            .map(|(p, &o)| Block { id: self.blocks[o].id.clone(), depth: p.depth, text: p.text })
+            .map(|(p, &o)| p.into_block(&self.blocks[o]))
             .collect();
+        self.drop_empty_folds();
+    }
+
+    /// 자식이 있는 Block마다 접히는 줄의 범위. 위에서부터 놓인다.
+    pub fn folds(&self) -> Vec<Fold> {
+        let mut out: Vec<Fold> = Vec::new();
+        let mut open: Vec<(usize, Option<usize>)> = Vec::new(); // 깊이, `out`에서의 자리
+        let mut line = 0;
+        for (n, block) in self.blocks.iter().enumerate() {
+            while open.last().is_some_and(|(depth, _)| *depth >= block.depth) {
+                if let Some((_, Some(at))) = open.pop() {
+                    out[at].end = line - 1;
+                }
+            }
+            line += block.text.matches('\n').count() + 1;
+            let parent = self.has_children(n);
+            open.push((block.depth, parent.then_some(out.len())));
+            if parent {
+                out.push(Fold { start: line - 1, end: line - 1, folded: block.folded });
+            }
+        }
+        for at in open.into_iter().filter_map(|(_, at)| at) {
+            out[at].end = line - 1;
+        }
+        out
+    }
+
+    /// `line`에 있는 Block의 자식을 접거나 펼친다. 바뀌었으면 `true`.
+    pub fn fold(&mut self, line: usize, folded: bool) -> bool {
+        let Some(n) = self.block_at(line) else { return false };
+        let changed = self.has_children(n) && self.blocks[n].folded != folded;
+        if changed {
+            self.blocks[n].folded = folded;
+        }
+        changed
+    }
+
+    /// 접힌 줄이 `starts`에서 시작하는 것만이 되게 한다.
+    pub fn set_folded(&mut self, starts: &[usize]) {
+        let mut line = 0;
+        for n in 0..self.blocks.len() {
+            line += self.blocks[n].text.matches('\n').count() + 1;
+            self.blocks[n].folded = self.has_children(n) && starts.contains(&(line - 1));
+        }
+    }
+
+    /// `line`을 숨기는 접기를 모두 펼친다.
+    pub fn reveal(&mut self, line: usize) {
+        let Some(at) = self.block_at(line) else { return };
+        let mut depth = self.blocks[at].depth;
+        for block in self.blocks[..at].iter_mut().rev() {
+            if block.depth < depth {
+                depth = block.depth;
+                block.folded = false;
+            }
+        }
+    }
+
+    fn block_at(&self, line: usize) -> Option<usize> {
+        let mut last = 0;
+        self.blocks.iter().position(|b| {
+            last += b.text.matches('\n').count() + 1;
+            line < last
+        })
+    }
+
+    fn has_children(&self, n: usize) -> bool {
+        self.blocks.get(n + 1).is_some_and(|next| next.depth > self.blocks[n].depth)
+    }
+
+    /// 자식이 없어진 Block은 접힌 채로 두지 않는다. 나중에 생긴 자식이 숨지 않는다.
+    fn drop_empty_folds(&mut self) {
+        for n in 0..self.blocks.len() {
+            if self.blocks[n].folded && !self.has_children(n) {
+                self.blocks[n].folded = false;
+            }
+        }
     }
 }
 
@@ -138,6 +230,13 @@ pub(crate) struct Parsed {
     /// 첫 줄과 마지막 줄.
     pub first: usize,
     pub last: usize,
+}
+
+impl Parsed {
+    /// 원래 Block `old`를 이어받은 Block.
+    fn into_block(self, old: &Block) -> Block {
+        Block { id: old.id.clone(), depth: self.depth, text: self.text, folded: old.folded }
+    }
 }
 
 pub(crate) fn parse(text: &str) -> Vec<Parsed> {
@@ -211,4 +310,29 @@ mod tests {
         assert_eq!(ids(&o), [before[0].clone(), before[2].clone()]);
     }
 
+    #[test]
+    fn folds_hide_the_children_and_not_the_lines_of_a_block() {
+        let mut o = outline("- 가\n  둘째 줄\n  - 나\n    - 다\n  - 라\n- 마");
+        let at = |f: &Fold| (f.start, f.end, f.folded);
+        assert_eq!(o.folds().iter().map(at).collect::<Vec<_>>(), [(1, 4, false), (2, 3, false)]);
+        assert!(o.fold(0, true));
+        assert!(!o.fold(0, true));
+        assert!(!o.fold(5, true));
+        assert_eq!(o.folds().iter().map(at).collect::<Vec<_>>(), [(1, 4, true), (2, 3, false)]);
+        o.fold(2, true);
+        o.reveal(3);
+        assert!(o.folds().iter().all(|f| !f.folded));
+    }
+
+    #[test]
+    fn a_fold_follows_its_block_and_goes_with_its_last_child() {
+        let mut o = outline("- 가\n  - 나\n- 다");
+        o.fold(0, true);
+        o.update("- 가나\n  - 나\n- 다");
+        o.update("- 위\n- 가나\n  - 나\n- 다");
+        assert_eq!(o.folds(), [Fold { start: 1, end: 2, folded: true }]);
+        o.update("- 위\n- 가나\n- 다");
+        o.update("- 위\n- 가나\n  - 다");
+        assert_eq!(o.folds(), [Fold { start: 1, end: 2, folded: false }]);
+    }
 }

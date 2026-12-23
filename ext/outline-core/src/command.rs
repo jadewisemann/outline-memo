@@ -60,8 +60,9 @@ pub enum Command {
 }
 
 /// `text`의 `selection`에서 `command`를 실행한다. 할 일이 없으면 `None`.
-pub fn run(command: Command, text: &str, selection: Selection) -> Option<Change> {
-    let page = Page { lines: text.split('\n').collect(), blocks: parse(text) };
+/// `folded`는 자식을 접어 둔 Block의 번호다.
+pub fn run(command: Command, text: &str, selection: Selection, folded: &[usize]) -> Option<Change> {
+    let page = Page { lines: text.split('\n').collect(), blocks: parse(text), folded };
     match command {
         Command::NewBlock => Some(page.new_block(selection)),
         Command::LineBreak => Some(page.line_break(selection)),
@@ -151,6 +152,7 @@ fn byte_column(line: &str, column: usize) -> usize {
 struct Page<'a> {
     lines: Vec<&'a str>,
     blocks: Vec<Parsed>,
+    folded: &'a [usize],
 }
 
 /// 함께 움직이는 Block들: 선택이 닿은 Block과 그 자식. 양 끝을 포함한다.
@@ -223,7 +225,31 @@ impl Page<'_> {
                 order: None,
             };
         }
+        let block = self.block_at(line);
+        if self.folded.contains(&block) && end.line <= self.blocks[block].last {
+            return self.split_after_children(block, start, end, prefix);
+        }
         self.split(start, end, prefix)
+    }
+
+    /// 자식을 접어 둔 Block을 나눈다. 뒷부분은 숨은 자식들 다음에 놓여, 자식이 새
+    /// Block으로 넘어가지 않는다.
+    fn split_after_children(&self, block: usize, start: Position, end: Position, prefix: String) -> Change {
+        let start = Position { column: start.column.max(self.text_column(start.line)), ..start };
+        let end = end.max(start);
+        let last = self.blocks[block].last;
+        let below = self.end_of(self.blocks[self.subtree_end(block, self.blocks[block].depth)].last);
+        let first = &self.lines[end.line][byte_column(self.lines[end.line], end.column)..];
+        let rest = [&[first], &self.lines[end.line + 1..=last]].concat().join("\n");
+        let removed = last - start.line;
+        Change {
+            selection: Selection::caret(below.line - removed + 1, prefix.len()),
+            edits: vec![
+                Edit { start, end: self.end_of(last), text: String::new() },
+                Edit { start: below, end: below, text: format!("\n{prefix}{rest}") },
+            ],
+            order: None,
+        }
     }
 
     fn line_break(&self, selection: Selection) -> Change {
@@ -359,14 +385,26 @@ mod tests {
     #[track_caller]
     fn check(command: Command, before: &str, after: &str) {
         let (text, selection) = marked(before);
-        let change = run(command, &text, selection).expect("바뀌어야 한다");
+        let change = run(command, &text, selection, &[]).expect("바뀌어야 한다");
         assert_eq!((apply(&text, &change.edits), change.selection), marked(after));
+    }
+
+    #[test]
+    fn new_block_after_folded_children() {
+        let check = |before: &str, after: &str| {
+            let (text, selection) = marked(before);
+            let change = run(NewBlock, &text, selection, &[0]).unwrap();
+            assert_eq!((apply(&text, &change.edits), change.selection), marked(after));
+        };
+        check("- 가|\n  - 자식\n- 나", "- 가\n  - 자식\n- |\n- 나");
+        check("- 가|나\n  둘째\n  - 자식", "- 가\n  - 자식\n- |나\n  둘째");
+        check("|- 가\n  - 자식", "- \n|- 가\n  - 자식");
     }
 
     #[track_caller]
     fn nothing(command: Command, before: &str) {
         let (text, selection) = marked(before);
-        assert_eq!(run(command, &text, selection), None);
+        assert_eq!(run(command, &text, selection, &[]), None);
     }
 
     #[test]
@@ -440,7 +478,7 @@ mod tests {
         all.sort();
         let mut ran = 0;
         for step in steps {
-            let Some(change) = run(step, &text, selection) else { continue };
+            let Some(change) = run(step, &text, selection, &[]) else { continue };
             text = apply(&text, &change.edits);
             selection = change.selection;
             outline.rearrange(&text, &change.order.unwrap());

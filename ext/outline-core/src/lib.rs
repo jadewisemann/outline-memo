@@ -69,6 +69,22 @@ pub struct Change {
     pub undo: bool,
 }
 
+/// `start_line`은 보이고 그 아래로 `end_line`까지 접히는 줄들.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, JsObject)]
+pub struct FoldRange {
+    pub start_line: u32,
+    pub end_line: u32,
+}
+
+/// 편집기의 접기.
+#[derive(Debug, Clone, JsObject)]
+pub struct Folding {
+    /// 접을 수 있는 줄. 마지막으로 돌려준 뒤 그대로면 `null`.
+    pub ranges: Option<Vec<FoldRange>>,
+    /// 접혀 있는 줄.
+    pub folded: Vec<FoldRange>,
+}
+
 /// 열려 있는 Vault. 한 번에 Page 하나를 편집한다.
 #[class]
 pub struct Vault {
@@ -78,6 +94,8 @@ pub struct Vault {
     /// 편집기에 적용하라고 돌려준 변경의 결과 가운데 아직 편집기가 알려 오지 않은 것.
     /// 마지막은 `text`와 같다.
     expected: VecDeque<String>,
+    /// 마지막으로 돌려준, 접을 수 있는 줄.
+    ranges: Vec<FoldRange>,
 }
 
 #[class]
@@ -85,7 +103,7 @@ impl Vault {
     /// `path`의 Vault를 연다. 없으면 만든다.
     pub fn new(path: String) -> Result<Self, String> {
         let vault = vault::Vault::open(&PathBuf::from(path)).map_err(message)?;
-        Ok(Vault { vault, page: None, text: String::new(), expected: VecDeque::new() })
+        Ok(Vault { vault, page: None, text: String::new(), expected: VecDeque::new(), ranges: Vec::new() })
     }
 
     /// 처음 실행할 때 쓰는 Vault 파일의 경로.
@@ -113,17 +131,23 @@ impl Vault {
         }
         self.text = outline.to_text();
         self.expected.clear();
+        self.ranges.clear();
         self.page = Some((page.id.clone(), outline));
         Ok(OpenPage { id: page.id, name: page.name, text: self.text.clone() })
     }
 
     /// `selection`에서 `command`를 실행하고 저장한다. 할 일이 없으면 `null`.
     pub fn run(&mut self, command: BlockCommand, selection: Selection) -> Result<Option<Change>, String> {
-        let Some(change) = command::run(command.into(), &self.text, selection.into()) else {
+        let folded = self.outline()?.blocks().iter().enumerate();
+        let folded: Vec<usize> = folded.filter(|(_, b)| b.folded).map(|(n, _)| n).collect();
+        let Some(change) = command::run(command.into(), &self.text, selection.into(), &folded) else {
             return Ok(None);
         };
         let text = command::apply(&self.text, &change.edits);
         self.save(&text, change.order.as_deref())?;
+        // 접힌 Block의 자식이 된 자리에 커서가 있으면 펼친다.
+        self.outline()?.reveal(change.selection.head.line);
+        self.write()?;
         self.expected.push_back(text);
         Ok(Some(change.into()))
     }
@@ -136,6 +160,42 @@ impl Vault {
             self.expected.push_back(text);
         }
         Ok(())
+    }
+
+    /// `selection`이 있는 Block의 자식을 접거나 펼친다. 바뀌었으면 `true`.
+    pub fn fold(&mut self, selection: Selection, folded: bool) -> Result<bool, String> {
+        let changed = self.outline()?.fold(selection.head.line as usize, folded);
+        if changed {
+            self.write()?;
+        }
+        Ok(changed)
+    }
+
+    /// 편집기에 적용할 접기. 편집기는 고친 줄의 접기를 스스로 풀기 때문에, 텍스트가
+    /// 바뀔 때마다 다시 적용해야 한다.
+    pub fn folding(&mut self) -> Result<Folding, String> {
+        let folds = self.outline()?.folds();
+        let range = |f: &outline::Fold| FoldRange { start_line: f.start as u32, end_line: f.end as u32 };
+        let ranges: Vec<FoldRange> = folds.iter().map(range).collect();
+        let changed = ranges != self.ranges;
+        if changed {
+            self.ranges.clone_from(&ranges);
+        }
+        Ok(Folding {
+            ranges: changed.then_some(ranges),
+            folded: folds.iter().filter(|f| f.folded).map(range).collect(),
+        })
+    }
+
+    /// 편집기에서 바뀐 접기를 저장한다. `text`가 저장한 것과 다르면 아직 알려 오지 않은
+    /// 편집 때문에 풀린 것이므로 무시한다.
+    pub fn refolded(&mut self, text: String, folded: Vec<FoldRange>) -> Result<(), String> {
+        if text != self.text {
+            return Ok(());
+        }
+        let starts: Vec<usize> = folded.iter().map(|f| f.start_line as usize).collect();
+        self.outline()?.set_folded(&starts);
+        self.write()
     }
 
     /// 편집기가 알려 온 새 텍스트를 저장한다.
@@ -175,16 +235,25 @@ impl Vault {
 
 impl Vault {
     fn save(&mut self, text: &str, order: Option<&[usize]>) -> Result<(), String> {
-        let Some((page, outline)) = &mut self.page else {
-            return Err("열린 Page가 없다".to_owned());
-        };
+        let outline = self.outline()?;
         match order {
             Some(order) => outline.rearrange(text, order),
             None => outline.update(text),
         }
-        self.vault.save(page, outline).map_err(message)?;
+        self.write()?;
         self.text = text.to_owned();
         Ok(())
+    }
+
+    fn outline(&mut self) -> Result<&mut Outline, String> {
+        self.page.as_mut().map(|(_, outline)| outline).ok_or_else(|| "열린 Page가 없다".to_owned())
+    }
+
+    fn write(&mut self) -> Result<(), String> {
+        match &self.page {
+            Some((page, outline)) => self.vault.save(page, outline).map_err(message),
+            None => Err("열린 Page가 없다".to_owned()),
+        }
     }
 }
 
