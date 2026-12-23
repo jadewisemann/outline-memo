@@ -4,7 +4,7 @@
 use std::{ops::Range, rc::Rc};
 
 use crate::{
-    command::Position,
+    command::{Position, byte_column},
     highlight::{self, Token, highlight},
     outline::{BULLET, INDENT, bullet, indent_of, parse},
 };
@@ -17,6 +17,7 @@ pub enum Syntax {
     Task,
     CodeBlock,
     Link,
+    BlockRef,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -31,6 +32,7 @@ pub enum Kind {
     Code,
     PageLink,
     Link,
+    BlockRef,
     /// 할 일의 체크박스.
     Checkbox,
     /// 끝낸 할 일의 글.
@@ -187,6 +189,7 @@ impl Line<'_> {
                 .code(at, rest)
                 .or_else(|| self.page_link(at, rest))
                 .or_else(|| self.link(at, rest))
+                .or_else(|| self.block_ref(at, rest))
                 .or_else(|| self.emphasis(at, rest));
             at += found.unwrap_or_else(|| {
                 let escaped = usize::from(rest.starts_with('\\'));
@@ -230,6 +233,15 @@ impl Line<'_> {
             self.put(Kind::Marker, at + link.text, at + link.end);
         }
         Some(link.end)
+    }
+
+    /// Block 참조면 그 길이.
+    fn block_ref(&mut self, at: usize, rest: &str) -> Option<usize> {
+        let end = block_ref(rest).filter(|_| self.has(Syntax::BlockRef))?.len() + 4;
+        self.put(Kind::BlockRef, at, at + end);
+        self.put(Kind::Marker, at, at + 2);
+        self.put(Kind::Marker, at + end - 2, at + end);
+        Some(end)
     }
 
     /// 강조면 안쪽까지 표시하고 그 길이.
@@ -323,6 +335,32 @@ fn link(rest: &str) -> Option<Link<'_>> {
 pub fn link_at(text: &str, at: Position) -> Option<String> {
     let found = touched(text, Syntax::Link, Kind::Link, at)?;
     link(&found).map(|link| link.url.to_owned())
+}
+
+/// `rest`가 `((Block의 ID))`로 시작하면 그 ID.
+fn block_ref(rest: &str) -> Option<&str> {
+    let body = rest.strip_prefix("((")?;
+    let id = &body[..body.find("))")?];
+    uuid::Uuid::try_parse(id).is_ok().then_some(id)
+}
+
+/// `shown`에 든 줄의 Block 참조. 줄과 가리키는 Block의 ID다.
+pub fn block_refs(text: &str, shown: Range<usize>) -> Vec<(usize, String)> {
+    let lines: Vec<&str> = text.split('\n').collect();
+    let spans = spans(text, &[Syntax::BlockRef], &shown);
+    let refs = spans.iter().filter(|s| s.kind == Kind::BlockRef);
+    // ID에는 ASCII만 들지만 그 앞의 글은 아닐 수 있어서 칸을 바이트로 바꾼다.
+    refs.filter_map(|s| {
+        let line = lines[s.start.line];
+        Some((s.start.line, block_ref(&line[byte_column(line, s.start.column)..])?.to_owned()))
+    })
+    .collect()
+}
+
+/// `at`이 닿은 Block 참조가 가리키는 ID.
+pub fn block_ref_at(text: &str, at: Position) -> Option<String> {
+    let found = touched(text, Syntax::BlockRef, Kind::BlockRef, at)?;
+    block_ref(&found).map(str::to_owned)
 }
 
 /// `at`이 닿은 `kind`의 글.

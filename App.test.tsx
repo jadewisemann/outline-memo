@@ -817,6 +817,33 @@ test("저널을 켜면 날마다 그날의 Journal Page가 생긴다", async () 
   expect(new Vault(path).openNamed("2026-12-24").text).toBe("- 오늘");
 });
 
+test("Block 참조를 켜면 다른 Page의 Block을 끼워 보여 주고, 잘라 붙여도 끊기지 않는다", async () => {
+  const { app, path } = await openWith("- 원본\n- 끝");
+  await press(app, "up", "mod+shift+c");
+  expect(app.clipboard()).toBe(null); // 처음에는 꺼져 있다
+  await configure(app, path, ["plugins", "block_ref"], true);
+  await press(app, "mod+shift+c");
+  const id = new Vault(path).search("원본")[0].block;
+  expect(app.clipboard()).toBe(`((${id}))`);
+  await make(app, "page", "메모");
+  await press(app, "mod+v");
+  expect(saved(path)).toBe("- 원본\n- 끝");
+  expect(app.shows("text:원본")).toBe(true);
+
+  await press(app, "mod+o"); // 가리킨 Block으로 간다
+  expect(lines(app)).toEqual(["- 원본", "- 끝"]);
+  await app.type("id:page", "새 ");
+  await press(app, "shift+down", "shift+up", "mod+x"); // Block째 잘라
+  expect(saved(path)).toBe("- 끝");
+  await make(app, "page", "딴 곳");
+  await press(app, "mod+v"); // 다른 Page에 붙인다
+  await press(app, "mod+k");
+  await choose(app, "switcher", "메모");
+  expect(app.shows("text:새 원본")).toBe(true);
+  await configure(app, path, ["plugins", "block_ref"], false);
+  expect(app.count("text:새 원본")).toBe(0);
+});
+
 test("앱을 다시 열면 마지막 Vault와 Page, 내용이 그대로 열린다", async () => {
   const path = newVault();
   const app = await openVault(path);

@@ -1,4 +1,4 @@
-import { cleanup, computed, effect, signal } from "nsh";
+import { cleanup, computed, effect, signal, Text, View } from "nsh";
 import { Editor, type EditorDecoration, type EditorFoldRange, type EditorRef, type EditorSelection } from "nsh/base";
 import type { Change, OpenPage, Vault } from "outline-core";
 import { blockCommands } from "./blocks";
@@ -41,6 +41,17 @@ export function PageEditor(props: { vault: Vault; page: OpenPage }) {
     return props.vault.spans(active().flatMap(({ syntax }) => syntax ?? []), shown());
   });
   const decorations = computed(() => [...spans().map(decorate), ...picked()]);
+  const rowHeight = () => Math.round(theme().fontSize * theme().lineHeight);
+  const inserts = computed(() => {
+    revision();
+    return active()
+      .flatMap((plugin) => plugin.inserts?.(props.vault, shown()) ?? [])
+      .map((insert, n, all) => {
+        // 같은 것을 여러 번 끼울 수 있어서 몇 번째인지로 구별한다.
+        const nth = all.slice(0, n).filter(({ id }) => id === insert.id).length;
+        return { ...insert, id: `${insert.id} ${nth}`, height: insert.text.split("\n").length * rowHeight() };
+      });
+  });
   const focused = signal(false);
   const mode = signal<PageMode>("text");
 
@@ -168,7 +179,15 @@ export function PageEditor(props: { vault: Vault; page: OpenPage }) {
       foldRanges={foldRanges()}
       decorations={decorations()}
       fontSize={theme().fontSize}
-      lineHeight={Math.round(theme().fontSize * theme().lineHeight)}
+      lineHeight={rowHeight()}
+      blocks={inserts().map(({ id, line, height }) => ({ id, line, height }))}
+      renderBlock={({ id }) => (
+        <View class="ml-4 flex-1 border-l border-border pl-3">
+          <Text class="font-mono text-muted-foreground" style={{ fontSize: theme().fontSize, lineHeight: rowHeight() }}>
+            {inserts().find((insert) => insert.id === id)?.text ?? ""}
+          </Text>
+        </View>
+      )}
       fontFamily={theme().fontFamily}
       indentGuides={false}
       activeLine={false}

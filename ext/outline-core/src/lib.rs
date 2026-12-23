@@ -71,6 +71,16 @@ pub struct Document {
     pub caret: Position,
 }
 
+/// 다른 Block을 가리키는 자리.
+#[derive(Debug, Clone, JsObject)]
+pub struct BlockRef {
+    pub line: u32,
+    /// 가리키는 Block의 ID.
+    pub block: String,
+    /// 가리키는 Block의 글. 없는 Block이면 없다.
+    pub text: Option<String>,
+}
+
 /// 찾은 Block과 그 Page.
 #[derive(Debug, Clone, JsObject)]
 pub struct Found {
@@ -174,6 +184,7 @@ pub enum Syntax {
     Task,
     CodeBlock,
     Link,
+    BlockRef,
 }
 
 /// 서식의 종류.
@@ -187,6 +198,7 @@ pub enum SpanKind {
     Code,
     PageLink,
     Link,
+    BlockRef,
     Checkbox,
     Done,
     CodeBlock,
@@ -364,6 +376,29 @@ impl Vault {
     /// 지금 열린 Page의 이름.
     pub fn page_name(&self) -> String {
         self.page.as_ref().map(|page| page.name.clone()).unwrap_or_default()
+    }
+
+    /// 이 자리가 든 Block의 ID.
+    pub fn block_id(&self, position: Position) -> String {
+        let id = self.page.as_ref().and_then(|page| page.outline.id_at(position.line as usize));
+        id.unwrap_or_default().to_owned()
+    }
+
+    /// 화면에 보이는 줄의 Block 참조와 가리키는 Block의 글.
+    pub fn block_refs(&self, shown: Lines) -> Result<Vec<BlockRef>, String> {
+        let refs = syntax::block_refs(&self.text, shown.first as usize..shown.last as usize + 1);
+        refs.into_iter()
+            .map(|(line, block)| {
+                let text = self.vault.block(&block).map_err(message)?.map(|found| found.text);
+                Ok(BlockRef { line: line as u32, block, text })
+            })
+            .collect()
+    }
+
+    /// 커서가 닿은 Block 참조가 가리키는 Block.
+    pub fn block_ref_at(&self, position: Position) -> Result<Option<Found>, String> {
+        let Some(id) = syntax::block_ref_at(&self.text, position.into()) else { return Ok(None) };
+        Ok(self.vault.block(&id).map_err(message)?.map(Into::into))
     }
 
     /// 커서가 닿은 일반 링크의 주소.
@@ -888,6 +923,7 @@ impl From<Syntax> for syntax::Syntax {
             Syntax::Task => Self::Task,
             Syntax::CodeBlock => Self::CodeBlock,
             Syntax::Link => Self::Link,
+            Syntax::BlockRef => Self::BlockRef,
         }
     }
 }
@@ -903,6 +939,7 @@ impl From<syntax::Kind> for SpanKind {
             syntax::Kind::Code => Self::Code,
             syntax::Kind::PageLink => Self::PageLink,
             syntax::Kind::Link => Self::Link,
+            syntax::Kind::BlockRef => Self::BlockRef,
             syntax::Kind::Checkbox => Self::Checkbox,
             syntax::Kind::Done => Self::Done,
             syntax::Kind::CodeBlock => Self::CodeBlock,

@@ -166,6 +166,7 @@ const SHAPE: Partial<Record<SpanKind, string>> = {
   strike: "line-through",
   pageLink: "underline",
   link: "underline",
+  blockRef: "underline",
   done: "line-through",
   tokenComment: "italic",
 };
@@ -178,6 +179,7 @@ const COLOR: Partial<Record<SpanKind, string>> = {
   code: "code",
   pageLink: "primary",
   link: "primary",
+  blockRef: "muted-foreground",
   checkbox: "primary",
   done: "muted-foreground",
   codeBlock: "foreground",

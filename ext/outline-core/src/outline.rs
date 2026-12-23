@@ -230,6 +230,11 @@ impl Outline {
         }
     }
 
+    /// `line`이 든 Block의 ID.
+    pub fn id_at(&self, line: usize) -> Option<&str> {
+        Some(&self.blocks[self.block_at(line)?].id)
+    }
+
     /// ID가 `id`인 Block의 첫 줄.
     pub fn line_of(&self, id: &str) -> Option<usize> {
         let at = self.blocks.iter().position(|b| b.id == id)?;

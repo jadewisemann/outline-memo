@@ -506,7 +506,7 @@ fn utf16(text: &str) -> usize {
     text.encode_utf16().count()
 }
 
-fn byte_column(line: &str, column: usize) -> usize {
+pub fn byte_column(line: &str, column: usize) -> usize {
     let mut units = 0;
     for (i, c) in line.char_indices() {
         if units >= column {

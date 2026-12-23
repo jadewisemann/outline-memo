@@ -379,6 +379,18 @@ impl Vault {
             .collect()
     }
 
+    /// ID로 찾은 Block. 휴지통에 있으면 없는 것이다.
+    pub fn block(&self, id: &str) -> Result<Option<Found>> {
+        self.db
+            .prepare_cached(
+                "SELECT page.id, page.name, block.id, block.text
+                 FROM block JOIN page ON page.id = block.page_id
+                 WHERE block.id = ?1 AND page.deleted_at IS NULL",
+            )?
+            .query_row([id], found)
+            .optional()
+    }
+
     /// `name`을 가리키는 Block. Page 이름 순서로.
     pub fn backlinks(&self, name: &str) -> Result<Vec<Found>> {
         self.db
