@@ -624,6 +624,22 @@ test("휴지통의 Page는 30일이 지나면 영구 삭제된다", async () => 
   expect(app.count("text:/영구 삭제/")).toBe(0);
 });
 
+test("이 Page를 가리키는 Block을 아래에 접어서 모아 보여 준다", async () => {
+  const { app, path } = await openWith("- 하나\n- 둘\n  - [[메모]]를 본다");
+  await press(app, "up", "mod+up"); // «둘»을 접는다
+  await make(app, "page", "메모");
+  expect(app.shows("text:▸ Backlink 1")).toBe(true);
+  expect(app.shows("text:[[메모]]를 본다")).toBe(false);
+  await press(app, "mod+shift+b");
+  expect(app.shows("text:[[메모]]를 본다")).toBe(true);
+  await press(app, "enter"); // 그 Block으로 간다
+  await app.type("id:page", "!");
+  expect(lines(app)).toEqual(["- 하나", "- 둘", "  - ![[메모]]를 본다"]);
+  await configure(app, path, ["plugins", "backlink"], false);
+  await press(app, "mod+0", "down", "enter");
+  expect(app.count("id:backlinks")).toBe(0);
+});
+
 test("앱을 다시 열면 마지막 Vault와 Page, 내용이 그대로 열린다", async () => {
   const path = newVault();
   const app = await openVault(path);

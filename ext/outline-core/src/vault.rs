@@ -281,6 +281,21 @@ impl Vault {
         })
     }
 
+    /// `name`을 가리키는 Block. Page 이름 순서로.
+    pub fn backlinks(&self, name: &str) -> Result<Vec<Found>> {
+        self.db
+            .prepare_cached(
+                "SELECT page.id, page.name, block.id, block.text
+                 FROM page_link
+                 JOIN block ON block.id = page_link.block_id
+                 JOIN page ON page.id = block.page_id
+                 WHERE page_link.key = ?1 AND page.deleted_at IS NULL
+                 ORDER BY page.key, block.position",
+            )?
+            .query_map([name_key(name)], found)?
+            .collect()
+    }
+
     /// 이름을 바꾸고, 이 Page를 가리키던 모든 Page Link를 새 이름으로 고친다.
     pub fn rename_page(&mut self, id: &str, name: &str) -> Outcome<()> {
         let name = valid_name(name)?;
@@ -371,6 +386,18 @@ impl Vault {
         }
         tx.commit()
     }
+}
+
+/// 찾은 Block과 그 Page.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Found {
+    pub page: Page,
+    pub block: String,
+    pub text: String,
+}
+
+fn found(row: &rusqlite::Row<'_>) -> Result<Found> {
+    Ok(Found { page: page(row)?, block: row.get(2)?, text: row.get(3)? })
 }
 
 fn page(row: &rusqlite::Row<'_>) -> Result<Page> {
@@ -469,9 +496,11 @@ mod tests {
         let mut outline = Outline::default();
         outline.update("- 글\n  - [[메모]]", &mut Removed::default());
         vault.save(&gone.id, &outline).unwrap();
+        assert_eq!(vault.backlinks(" 메모").unwrap()[0].text, "[[메모]]");
         vault.trash(&old.id, 1000).unwrap();
         vault.trash(&gone.id, 0).unwrap();
         assert_eq!(shown(&mut vault), ["일/"]);
+        assert_eq!(vault.backlinks("메모").unwrap(), []);
         assert_eq!(vault.page_named("메모").unwrap(), None);
         vault.create_page("메모", &Place::root()).unwrap();
         vault.purge(TRASH_MS - 1).unwrap();

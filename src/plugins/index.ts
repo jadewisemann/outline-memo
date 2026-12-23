@@ -2,6 +2,7 @@ import type { Syntax } from "outline-core";
 import type { JSX } from "nsh";
 import type { Command, PageCommand } from "../commands";
 import { pluginOn } from "../settings";
+import { backlink } from "./backlink";
 import { markdown } from "./markdown";
 import { pageLink } from "./pageLink";
 
@@ -24,6 +25,6 @@ export interface Plugin {
   panel?: () => JSX.Element;
 }
 
-export const plugins: Plugin[] = [markdown, pageLink];
+export const plugins: Plugin[] = [markdown, pageLink, backlink];
 
 export const active = () => plugins.filter(pluginOn);

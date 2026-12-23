@@ -60,6 +60,15 @@ pub struct Place {
     pub section: Option<String>,
 }
 
+/// 찾은 Block과 그 Page.
+#[derive(Debug, Clone, JsObject)]
+pub struct Found {
+    pub page: String,
+    pub page_name: String,
+    pub block: String,
+    pub text: String,
+}
+
 /// 휴지통에 있는 Page.
 #[derive(Debug, Clone, JsObject)]
 pub struct TrashedPage {
@@ -263,6 +272,12 @@ impl Vault {
             open.caret = command::text_start(&self.text, line).into();
         }
         Ok(open)
+    }
+
+    /// 지금 Page를 가리키는 Block.
+    pub fn backlinks(&self) -> Result<Vec<Found>, String> {
+        let found = self.vault.backlinks(&self.page_name()).map_err(message)?;
+        Ok(found.into_iter().map(Into::into).collect())
     }
 
     /// Page를 휴지통으로 옮긴다. `now`는 지금 시각(밀리초)이다.
@@ -711,6 +726,12 @@ impl From<BlockCommand> for command::Command {
             BlockCommand::Delete => Self::Delete,
             BlockCommand::Join => Self::Join,
         }
+    }
+}
+
+impl From<vault::Found> for Found {
+    fn from(f: vault::Found) -> Self {
+        Self { page: f.page.id, page_name: f.page.name, block: f.block, text: f.text }
     }
 }
 
