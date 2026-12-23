@@ -1,6 +1,6 @@
 //! 편집기 텍스트와 Block 트리 사이의 대응.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// 들여쓰기 한 단계의 칸 수.
 pub const INDENT: usize = 2;
@@ -23,6 +23,22 @@ pub struct Fold {
     pub start: usize,
     pub end: usize,
     pub folded: bool,
+}
+
+/// 지운 Block들. 실행 취소로 되살리거나 잘라 낸 것을 붙이면 같은 Block으로 돌아온다.
+#[derive(Debug, Default)]
+pub struct Removed(HashMap<String, Vec<Block>>);
+
+impl Removed {
+    fn put(&mut self, block: Block) {
+        if !block.text.is_empty() {
+            self.0.entry(block.text.clone()).or_default().push(block);
+        }
+    }
+
+    fn take(&mut self, text: &str) -> Option<Block> {
+        self.0.get_mut(text)?.pop()
+    }
 }
 
 /// Page 하나의 Block들. 텍스트가 바뀌어도 같은 Block은 ID를 유지한다.
@@ -62,7 +78,7 @@ impl Outline {
 
     /// 편집기의 새 텍스트를 받아들인다. 앞뒤로 그대로인 Block을 먼저 맞추고,
     /// 바뀐 구간에서는 내용이 같은 것, 그다음 순서대로 짝지어 ID를 물려준다.
-    pub fn update(&mut self, text: &str) {
+    pub fn update(&mut self, text: &str, removed: &mut Removed) {
         let next = parse(text);
         let old = std::mem::take(&mut self.blocks);
         let same = |b: &Block, p: &Parsed| b.depth == p.depth && b.text == p.text;
@@ -96,37 +112,67 @@ impl Outline {
                 from[i] = Some(o);
             }
         }
-        let mut rest = (head..old_end).filter(|o| !used[*o]);
-        for from in &mut from[head..next_end] {
-            if from.is_none() {
-                *from = rest.next();
+        // 짝지을 원래 Block보다 많이 생긴 만큼만 지웠던 Block에서 찾는다. 있던 Block을
+        // 고친 내용이 지웠던 Block과 우연히 같아져도 ID가 바뀌지 않는다.
+        let left = (head..old_end).filter(|o| !used[*o]).count();
+        let missing = from[head..next_end].iter().filter(|f| f.is_none()).count();
+        let mut extra = missing.saturating_sub(left);
+        let mut back: Vec<Option<Block>> = vec![None; next.len()];
+        for i in head..next_end {
+            if extra > 0 && from[i].is_none() {
+                back[i] = removed.take(&next[i].text);
+                extra -= usize::from(back[i].is_some());
             }
         }
+        let mut rest = (head..old_end).filter(|o| !used[*o]);
+        for i in head..next_end {
+            if from[i].is_none() && back[i].is_none() {
+                from[i] = rest.next();
+            }
+        }
+        self.replace(next, &from, old, back, removed);
+    }
 
+    /// `next`로 바꾼다. `from[i]`는 이어받을 원래 Block, `back[i]`는 되살릴 Block이다.
+    fn replace(
+        &mut self,
+        next: Vec<Parsed>,
+        from: &[Option<usize>],
+        old: Vec<Block>,
+        back: Vec<Option<Block>>,
+        removed: &mut Removed,
+    ) {
         self.blocks = next
             .into_iter()
             .zip(from)
-            .map(|(p, from)| match from {
-                Some(o) => p.into_block(&old[o]),
+            .zip(back)
+            .map(|((p, from), back)| match from.map(|o| &old[o]).or(back.as_ref()) {
+                Some(old) => p.into_block(old),
                 None => Block { id: new_id(), depth: p.depth, text: p.text, folded: false },
             })
             .collect();
+        let kept: HashSet<usize> = from.iter().flatten().copied().collect();
+        for (_, block) in old.into_iter().enumerate().filter(|(o, _)| !kept.contains(o)) {
+            removed.put(block);
+        }
         self.drop_empty_folds();
     }
 
-    /// Block의 수가 그대로인 변경을 받아들인다. `order[i]`는 새 텍스트의 i번째 Block이
-    /// 지금 몇 번째인지다. 내용이 같은 Block이 여럿이어도 ID가 섞이지 않는다.
-    pub fn rearrange(&mut self, text: &str, order: &[usize]) {
+    /// 어느 Block이 어디로 갔는지 아는 변경을 받아들인다. `order[i]`는 새 텍스트의
+    /// i번째 Block이 지금 몇 번째인지다(`None`이면 새로 들어온 Block). 내용이 같은
+    /// Block이 여럿이어도 ID가 섞이지 않는다.
+    pub fn rearrange(&mut self, text: &str, order: &[Option<usize>], removed: &mut Removed) {
         let next = parse(text);
-        if next.len() != order.len() || order.len() != self.blocks.len() {
-            return self.update(text);
+        if next.len() != order.len() {
+            return self.update(text, removed);
         }
-        self.blocks = next
-            .into_iter()
-            .zip(order)
-            .map(|(p, &o)| p.into_block(&self.blocks[o]))
-            .collect();
-        self.drop_empty_folds();
+        let back = next.iter().zip(order).map(|(p, o)| match o {
+            Some(_) => None,
+            None => removed.take(&p.text),
+        });
+        let back = back.collect();
+        let old = std::mem::take(&mut self.blocks);
+        self.replace(next, order, old, back, removed);
     }
 
     /// 자식이 있는 Block마다 접히는 줄의 범위. 위에서부터 놓인다.
@@ -262,7 +308,7 @@ mod tests {
 
     fn outline(text: &str) -> Outline {
         let mut o = Outline::default();
-        o.update(text);
+        o.update(text, &mut Removed::default());
         o
     }
     fn ids(o: &Outline) -> Vec<String> {
@@ -288,7 +334,7 @@ mod tests {
     fn typing_keeps_ids() {
         let mut o = outline("- 하나\n- 둘\n- 셋");
         let before = ids(&o);
-        o.update("- 하나\n- 둘둘\n- 셋");
+        o.update("- 하나\n- 둘둘\n- 셋", &mut Removed::default());
         assert_eq!(ids(&o), before);
     }
 
@@ -296,7 +342,7 @@ mod tests {
     fn a_new_block_gets_a_new_id_and_the_others_keep_theirs() {
         let mut o = outline("- 하나\n- 둘");
         let before = ids(&o);
-        o.update("- 하나\n- \n- 둘");
+        o.update("- 하나\n- \n- 둘", &mut Removed::default());
         let after = ids(&o);
         assert_eq!([&after[0], &after[2]], [&before[0], &before[1]]);
         assert!(!before.contains(&after[1]));
@@ -306,7 +352,7 @@ mod tests {
     fn removing_a_block_keeps_the_others() {
         let mut o = outline("- 하나\n- 둘\n- 셋");
         let before = ids(&o);
-        o.update("- 하나\n- 셋");
+        o.update("- 하나\n- 셋", &mut Removed::default());
         assert_eq!(ids(&o), [before[0].clone(), before[2].clone()]);
     }
 
@@ -328,11 +374,31 @@ mod tests {
     fn a_fold_follows_its_block_and_goes_with_its_last_child() {
         let mut o = outline("- 가\n  - 나\n- 다");
         o.fold(0, true);
-        o.update("- 가나\n  - 나\n- 다");
-        o.update("- 위\n- 가나\n  - 나\n- 다");
+        o.update("- 가나\n  - 나\n- 다", &mut Removed::default());
+        o.update("- 위\n- 가나\n  - 나\n- 다", &mut Removed::default());
         assert_eq!(o.folds(), [Fold { start: 1, end: 2, folded: true }]);
-        o.update("- 위\n- 가나\n- 다");
-        o.update("- 위\n- 가나\n  - 다");
+        o.update("- 위\n- 가나\n- 다", &mut Removed::default());
+        o.update("- 위\n- 가나\n  - 다", &mut Removed::default());
         assert_eq!(o.folds(), [Fold { start: 1, end: 2, folded: false }]);
+    }
+
+    #[test]
+    fn a_removed_block_comes_back_with_its_id() {
+        let mut removed = Removed::default();
+        let mut o = Outline::default();
+        o.update("- 하나\n- 둘\n- 셋", &mut removed);
+        let before = ids(&o);
+        o.update("- 셋", &mut removed);
+        // 남은 Block을 지운 것과 같은 내용으로 고쳐도 다른 Block이 되지 않는다.
+        o.update("- 둘", &mut removed);
+        assert_eq!(ids(&o), [before[2].clone()]);
+        o.update("- 하나\n- 둘\n- 셋", &mut removed);
+        assert_eq!(ids(&o)[0], before[0]);
+
+        // 다른 Page에 붙여도 같다.
+        let mut other = outline("- 넷");
+        o.update("- 둘\n- 셋", &mut removed);
+        other.update("- 넷\n- 하나", &mut removed);
+        assert_eq!(ids(&other)[1], before[0]);
     }
 }

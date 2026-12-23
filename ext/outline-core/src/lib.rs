@@ -6,9 +6,9 @@ mod vault;
 
 use std::{collections::VecDeque, path::PathBuf};
 
-use command::RawNewline;
+use command::{Pick, RawNewline};
 use nsh_core::prelude::*;
-use outline::Outline;
+use outline::{Outline, Removed};
 
 #[native_module("outline-core")]
 fn native(registry: &mut Registry) {
@@ -32,9 +32,10 @@ pub enum BlockCommand {
     Outdent,
     MoveUp,
     MoveDown,
+    Delete,
 }
 
-#[derive(Debug, Clone, Copy, JsObject)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, JsObject)]
 pub struct Position {
     pub line: u32,
     pub column: u32,
@@ -46,7 +47,7 @@ pub struct Range {
     pub end: Position,
 }
 
-#[derive(Debug, Clone, Copy, JsObject)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, JsObject)]
 pub struct Selection {
     pub anchor: Position,
     pub head: Position,
@@ -64,7 +65,7 @@ pub struct Change {
     /// 한 번에 적용할 수정.
     pub edits: Vec<TextEdit>,
     /// 적용한 뒤의 선택.
-    pub selection: Selection,
+    pub selections: Vec<Selection>,
     /// 적용하기 전에 편집기의 마지막 편집을 실행 취소해야 하는지.
     pub undo: bool,
 }
@@ -85,6 +86,20 @@ pub struct Folding {
     pub folded: Vec<FoldRange>,
 }
 
+#[derive(Debug, Clone, Copy, JsObject)]
+pub struct Lines {
+    pub first: u32,
+    pub last: u32,
+}
+
+/// Block Selection으로 고른 것. 아무것도 고르지 않았으면 비어 있다.
+#[derive(Debug, Clone, JsObject)]
+pub struct Picked {
+    pub lines: Vec<Lines>,
+    /// 고른 Block의 수.
+    pub blocks: u32,
+}
+
 /// 열려 있는 Vault. 한 번에 Page 하나를 편집한다.
 #[class]
 pub struct Vault {
@@ -96,6 +111,9 @@ pub struct Vault {
     expected: VecDeque<String>,
     /// 마지막으로 돌려준, 접을 수 있는 줄.
     ranges: Vec<FoldRange>,
+    removed: Removed,
+    /// Block Selection으로 고른 Block들.
+    picks: Vec<Pick>,
 }
 
 #[class]
@@ -103,7 +121,15 @@ impl Vault {
     /// `path`의 Vault를 연다. 없으면 만든다.
     pub fn new(path: String) -> Result<Self, String> {
         let vault = vault::Vault::open(&PathBuf::from(path)).map_err(message)?;
-        Ok(Vault { vault, page: None, text: String::new(), expected: VecDeque::new(), ranges: Vec::new() })
+        Ok(Vault {
+            vault,
+            page: None,
+            text: String::new(),
+            expected: VecDeque::new(),
+            ranges: Vec::new(),
+            removed: Removed::default(),
+            picks: Vec::new(),
+        })
     }
 
     /// 처음 실행할 때 쓰는 Vault 파일의 경로.
@@ -127,29 +153,80 @@ impl Vault {
         };
         let mut outline = self.vault.load(&page.id).map_err(message)?;
         if outline.blocks().is_empty() {
-            outline.update("");
+            outline.update("", &mut self.removed);
         }
         self.text = outline.to_text();
         self.expected.clear();
         self.ranges.clear();
+        self.picks.clear();
         self.page = Some((page.id.clone(), outline));
         Ok(OpenPage { id: page.id, name: page.name, text: self.text.clone() })
     }
 
-    /// `selection`에서 `command`를 실행하고 저장한다. 할 일이 없으면 `null`.
-    pub fn run(&mut self, command: BlockCommand, selection: Selection) -> Result<Option<Change>, String> {
-        let folded = self.outline()?.blocks().iter().enumerate();
-        let folded: Vec<usize> = folded.filter(|(_, b)| b.folded).map(|(n, _)| n).collect();
-        let Some(change) = command::run(command.into(), &self.text, selection.into(), &folded) else {
-            return Ok(None);
+    /// `selections`에서 `command`를 실행하고 저장한다. 할 일이 없으면 `null`.
+    pub fn run(
+        &mut self,
+        command: BlockCommand,
+        selections: Vec<Selection>,
+    ) -> Result<Option<Change>, String> {
+        let folded = self.folded()?;
+        let selections = positions(&selections);
+        let change = match (command, self.picks.last()) {
+            // 고른 Block을 지우지 않고 그 아래에 새 Block을 만든다.
+            (BlockCommand::NewBlock | BlockCommand::LineBreak, Some(_)) => {
+                let end = command::picked(&self.text, &self.picks).last().map(|s| s.anchor.max(s.head));
+                let end = end.unwrap_or(selections[0].head);
+                command::run(command.into(), &self.text, &[command::Selection { anchor: end, head: end }], &folded)
+            }
+            _ => command::run(command.into(), &self.text, &selections, &folded),
         };
-        let text = command::apply(&self.text, &change.edits);
-        self.save(&text, change.order.as_deref())?;
-        // 접힌 Block의 자식이 된 자리에 커서가 있으면 펼친다.
-        self.outline()?.reveal(change.selection.head.line);
-        self.write()?;
-        self.expected.push_back(text);
-        Ok(Some(change.into()))
+        match change {
+            Some(change) => self.apply(change).map(Some),
+            None => Ok(None),
+        }
+    }
+
+    /// 편집기의 새 선택을 받아들인다. Block 경계를 넘었으면 Block Selection으로 바꾼
+    /// 선택을 돌려준다.
+    pub fn select(&mut self, selections: Vec<Selection>) -> Option<Vec<Selection>> {
+        if !self.picks.is_empty() && self.picked_selections() == selections {
+            return None;
+        }
+        self.picks = command::pick(&self.text, &positions(&selections)).unwrap_or_default();
+        let picked = self.picked_selections();
+        (!self.picks.is_empty() && picked != selections).then_some(picked)
+    }
+
+    /// Block Selection을 한 Block씩 늘리거나 줄인다. Block Selection이 아니면 `null`.
+    pub fn extend(&mut self, down: bool) -> Result<Option<Vec<Selection>>, String> {
+        if self.picks.is_empty() {
+            return Ok(None);
+        }
+        let folded = self.folded()?;
+        self.picks = command::extend(&self.text, &self.picks, down, &folded);
+        Ok(Some(self.picked_selections()))
+    }
+
+    /// Block Selection으로 고른 것.
+    pub fn picked(&self) -> Picked {
+        let lines = command::picked_lines(&self.text, &self.picks);
+        Picked {
+            lines: lines.into_iter().map(|(first, last)| Lines { first: first as u32, last: last as u32 }).collect(),
+            blocks: command::picked_count(&self.text, &self.picks) as u32,
+        }
+    }
+
+    /// Block Selection으로 고른 Block의 텍스트.
+    pub fn copy(&self) -> String {
+        command::copy(&self.text, &command::picked(&self.text, &self.picks))
+    }
+
+    /// `pasted`를 붙인다. 편집기에 맡길 글이면 `null`.
+    pub fn paste(&mut self, pasted: String, selections: Vec<Selection>) -> Result<Option<Change>, String> {
+        match command::paste(&self.text, &positions(&selections), &pasted, !self.picks.is_empty()) {
+            Some(change) => self.apply(change).map(Some),
+            None => Ok(None),
+        }
     }
 
     /// 실행 취소나 다시 실행을 한 편집기에서 직접 읽은 텍스트를 저장한다. 편집기의 알림은
@@ -217,13 +294,13 @@ impl Vault {
             // 줄바꿈은 따로 실행 취소되므로, 되돌리고 새 Block 만들기 한 번으로 바꾼다.
             Some(RawNewline::Lone { at }) => {
                 self.expected.push_back(self.text.clone());
-                let change = self.run(BlockCommand::NewBlock, caret(at))?;
+                let change = self.run(BlockCommand::NewBlock, vec![caret(at)])?;
                 Ok(change.map(|c| Change { undo: true, ..c }))
             }
             // 되돌리면 함께 들어온 글자까지 사라지므로, 새로 생긴 줄만 Block으로 바꾼다.
             Some(RawNewline::WithText { line }) => {
                 self.save(&text, None)?;
-                self.run(BlockCommand::NewBlock, caret(command::Position { line, column: 0 }))
+                self.run(BlockCommand::NewBlock, vec![caret(command::Position { line, column: 0 })])
             }
             None => {
                 self.save(&text, None)?;
@@ -234,11 +311,46 @@ impl Vault {
 }
 
 impl Vault {
-    fn save(&mut self, text: &str, order: Option<&[usize]>) -> Result<(), String> {
-        let outline = self.outline()?;
+    fn apply(&mut self, change: command::Change) -> Result<Change, String> {
+        let text = command::apply(&self.text, &change.edits);
+        let moved = |old: usize| change.order.as_ref()?.iter().position(|o| *o == Some(old));
+        let follow = |p: &Pick| Some(Pick { anchor: moved(p.anchor)?, head: moved(p.head)? });
+        self.picks = self.picks.iter().filter_map(follow).collect();
+        self.save(&text, change.order.as_deref())?;
+        let selections = if self.picks.is_empty() {
+            change.selections.iter().map(|s| (*s).into()).collect()
+        } else {
+            self.picked_selections()
+        };
+        // 접힌 Block의 자식이 된 자리에 커서가 있으면 펼친다.
+        for selection in &selections {
+            self.outline()?.reveal(selection.head.line as usize);
+        }
+        self.write()?;
+        self.expected.push_back(text);
+        Ok(Change { edits: change.edits.into_iter().map(Into::into).collect(), selections, undo: false })
+    }
+
+    fn picked_selections(&self) -> Vec<Selection> {
+        command::picked(&self.text, &self.picks).into_iter().map(Into::into).collect()
+    }
+
+    /// 자식을 접어 둔 Block의 번호.
+    fn folded(&mut self) -> Result<Vec<usize>, String> {
+        let blocks = self.outline()?.blocks().iter().enumerate();
+        Ok(blocks.filter(|(_, b)| b.folded).map(|(n, _)| n).collect())
+    }
+
+    fn save(&mut self, text: &str, order: Option<&[Option<usize>]>) -> Result<(), String> {
+        let Some((_, outline)) = &mut self.page else {
+            return Err("열린 Page가 없다".to_owned());
+        };
         match order {
-            Some(order) => outline.rearrange(text, order),
-            None => outline.update(text),
+            Some(order) => outline.rearrange(text, order, &mut self.removed),
+            None => {
+                self.picks.clear();
+                outline.update(text, &mut self.removed);
+            }
         }
         self.write()?;
         self.text = text.to_owned();
@@ -261,6 +373,10 @@ fn caret(at: command::Position) -> Selection {
     Selection { anchor: at.into(), head: at.into() }
 }
 
+fn positions(selections: &[Selection]) -> Vec<command::Selection> {
+    selections.iter().map(|s| (*s).into()).collect()
+}
+
 fn message(error: rusqlite::Error) -> String {
     error.to_string()
 }
@@ -274,6 +390,7 @@ impl From<BlockCommand> for command::Command {
             BlockCommand::Outdent => Self::Outdent,
             BlockCommand::MoveUp => Self::MoveUp,
             BlockCommand::MoveDown => Self::MoveDown,
+            BlockCommand::Delete => Self::Delete,
         }
     }
 }
@@ -302,13 +419,8 @@ impl From<command::Selection> for Selection {
     }
 }
 
-impl From<command::Change> for Change {
-    fn from(c: command::Change) -> Self {
-        let edits = c
-            .edits
-            .into_iter()
-            .map(|e| TextEdit { range: Range { start: e.start.into(), end: e.end.into() }, text: e.text })
-            .collect();
-        Self { edits, selection: c.selection.into(), undo: false }
+impl From<command::Edit> for TextEdit {
+    fn from(e: command::Edit) -> Self {
+        Self { range: Range { start: e.start.into(), end: e.end.into() }, text: e.text }
     }
 }

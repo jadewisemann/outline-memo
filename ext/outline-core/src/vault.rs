@@ -187,6 +187,7 @@ fn rows(outline: &Outline) -> Vec<(&str, Row)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::outline::Removed;
 
     /// 처음 단계만 적용한 Vault를 지금 앱으로 연다.
     #[test]
@@ -215,7 +216,7 @@ mod tests {
         let mut vault = Vault::open(&path).unwrap();
         let page = vault.create_page("메모").unwrap();
         let mut outline = Outline::default();
-        outline.update("- 하나\n  - 둘\n    이어지는 줄\n    - 셋\n  - 넷\n- 다섯");
+        outline.update("- 하나\n  - 둘\n    이어지는 줄\n    - 셋\n  - 넷\n- 다섯", &mut Removed::default());
         outline.fold(1, true);
         vault.save(&page.id, &outline).unwrap();
         drop(vault);
@@ -225,7 +226,7 @@ mod tests {
         let mut again = vault.load(&page.id).unwrap();
         assert_eq!(again.blocks(), outline.blocks());
 
-        again.update("- 하나\n- 다섯");
+        again.update("- 하나\n- 다섯", &mut Removed::default());
         vault.save(&page.id, &again).unwrap();
         let last = vault.load(&page.id).unwrap();
         assert_eq!(last.to_text(), "- 하나\n- 다섯");
@@ -238,9 +239,9 @@ mod tests {
         let mut vault = Vault::open(&dir.path().join("v.db")).unwrap();
         let page = vault.create_page("메모").unwrap();
         let mut outline = Outline::default();
-        outline.update("- 가\n- 나\n  - 다");
+        outline.update("- 가\n- 나\n  - 다", &mut Removed::default());
         vault.save(&page.id, &outline).unwrap();
-        outline.update("- 가\n  - 다");
+        outline.update("- 가\n  - 다", &mut Removed::default());
         vault.save(&page.id, &outline).unwrap();
         assert_eq!(vault.load(&page.id).unwrap().blocks(), outline.blocks());
     }
@@ -253,15 +254,15 @@ mod tests {
         let mut vault = Vault::open(&dir.path().join("v.db")).unwrap();
         let page = vault.create_page("메모").unwrap();
         let mut outline = Outline::default();
-        outline.update("- 같음\n  - 자식\n- 같음\n  - 자식");
+        outline.update("- 같음\n  - 자식\n- 같음\n  - 자식", &mut Removed::default());
         vault.save(&page.id, &outline).unwrap();
         let ids: Vec<String> = outline.blocks().iter().map(|b| b.id.clone()).collect();
 
         let at = Position { line: 2, column: 2 };
         for (command, order) in [(Command::MoveUp, [2, 3, 0, 1]), (Command::Indent, [2, 3, 0, 1])] {
             let text = outline.to_text();
-            let change = run(command, &text, Selection { anchor: at, head: at }, &[]).unwrap();
-            outline.rearrange(&apply(&text, &change.edits), &change.order.unwrap());
+            let change = run(command, &text, &[Selection { anchor: at, head: at }], &[]).unwrap();
+            outline.rearrange(&apply(&text, &change.edits), &change.order.unwrap(), &mut Removed::default());
             vault.save(&page.id, &outline).unwrap();
             let saved = vault.load(&page.id).unwrap();
             assert_eq!(saved.blocks(), outline.blocks());

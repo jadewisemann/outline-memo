@@ -258,6 +258,63 @@ test("접힌 Block의 자식이 되면 펼쳐진다", async () => {
   expect(shown(app)).toEqual(["- 가", "  - 자식", "  - 나!"]);
 });
 
+async function press(app: App, ...keys: string[]) {
+  for (const key of keys) await app.keyboard.press(key);
+}
+
+test("Block 안에서는 글자 단위로 선택하고, 경계를 넘으면 Block 전체를 고른다", async () => {
+  const { app, path } = await openWith("- 가나\n  둘째\n- 다라\n- 마");
+  await press(app, "up", "up", "shift+up");
+  await app.type("id:page", "X"); // Block 안이므로 고른 글자만 바뀐다
+  expect(lines(app)).toEqual(["- 가X째", "- 다라", "- 마"]);
+  await press(app, "shift+down");
+  await app.type("id:page", "Y"); // 경계를 넘었으므로 Block 두 개가 바뀐다
+  expect(lines(app)).toEqual(["- Y", "- 마"]);
+  expect(saved(path)).toBe("- Y\n- 마");
+});
+
+test("Block Selection을 한 Block씩 늘리고 줄이며, Escape로 푼다", async () => {
+  const { app } = await openWith("- 가\n- 나\n- 다\n- 라");
+  await press(app, "up", "up", "up", "shift+down", "shift+down", "shift+up", "alt+shift+down");
+  expect(lines(app)).toEqual(["- 다", "- 가", "- 나", "- 라"]);
+  await press(app, "escape");
+  await app.type("id:page", "!");
+  expect(lines(app)).toEqual(["- 다", "- 가", "- 나!", "- 라"]);
+});
+
+test("고른 Block을 한꺼번에 들여쓰고 지운다", async () => {
+  const before = ["- 가", "- 나", "- 다", "  - 자식", "- 라"];
+  const { app, path } = await openWith(before.join("\n"));
+  await press(app, "up", "up", "up", "shift+down", "tab");
+  const indented = ["- 가", "  - 나", "  - 다", "    - 자식", "- 라"];
+  expect(lines(app)).toEqual(indented);
+  await press(app, "backspace");
+  expect(lines(app)).toEqual(["- 가", "- 라"]);
+  expect(saved(path)).toBe("- 가\n- 라");
+  await press(app, "mod+z");
+  expect(lines(app)).toEqual(indented);
+});
+
+test("고른 Block을 잘라 다른 곳에 붙인다", async () => {
+  const { app, path } = await openWith("- 가\n- 나\n  - 자식\n- 다\n  - 라");
+  await press(app, "up", "up", "up", "shift+down", "mod+x");
+  expect(lines(app)).toEqual(["- 가", "- 다", "  - 라"]);
+  expect(app.clipboard()).toBe("- 나\n  - 자식");
+  await press(app, "down", "down", "mod+v");
+  await app.type("id:page", "!");
+  const after = ["- 가", "- 다", "  - 라", "  - 나", "    - 자식!"];
+  expect(lines(app)).toEqual(after);
+  expect(saved(path)).toBe(after.join("\n"));
+  await press(app, "mod+z", "mod+z");
+  expect(lines(app)).toEqual(["- 가", "- 다", "  - 라"]);
+});
+
+test("한 줄짜리 글은 커서 자리에 붙는다", async () => {
+  const { app } = await openWith("- 가");
+  await press(app, "shift+left", "mod+c", "right", "mod+v", "mod+v");
+  expect(lines(app)).toEqual(["- 가가가"]);
+});
+
 test("앱을 다시 열면 마지막 Vault와 Page, 내용이 그대로 열린다", async () => {
   const path = newVault();
   const app = await openVault(path);

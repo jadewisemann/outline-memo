@@ -16,7 +16,7 @@ pub struct Selection {
 }
 
 impl Selection {
-    fn caret(line: usize, column: usize) -> Self {
+    pub fn caret(line: usize, column: usize) -> Self {
         let at = Position { line, column };
         Selection { anchor: at, head: at }
     }
@@ -42,9 +42,10 @@ pub struct Edit {
 pub struct Change {
     /// 앞에서부터, 서로 겹치지 않는다.
     pub edits: Vec<Edit>,
-    pub selection: Selection,
-    /// Block의 수가 그대로면, 새로 놓인 순서대로 원래 몇 번째 Block이었는지.
-    pub order: Option<Vec<usize>>,
+    pub selections: Vec<Selection>,
+    /// 어느 Block이 어디로 갔는지 알면, 새로 놓인 순서대로 원래 몇 번째 Block이었는지.
+    /// 새로 들어온 Block은 `None`이다.
+    pub order: Option<Vec<Option<usize>>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -57,20 +58,277 @@ pub enum Command {
     Outdent,
     MoveUp,
     MoveDown,
+    /// 선택이 닿은 Block을 자식과 함께 지운다.
+    Delete,
 }
 
-/// `text`의 `selection`에서 `command`를 실행한다. 할 일이 없으면 `None`.
+/// `text`의 `selections`에서 `command`를 실행한다. 할 일이 없으면 `None`.
 /// `folded`는 자식을 접어 둔 Block의 번호다.
-pub fn run(command: Command, text: &str, selection: Selection, folded: &[usize]) -> Option<Change> {
-    let page = Page { lines: text.split('\n').collect(), blocks: parse(text), folded };
-    match command {
-        Command::NewBlock => Some(page.new_block(selection)),
-        Command::LineBreak => Some(page.line_break(selection)),
-        Command::Indent => page.indent(selection),
-        Command::Outdent => page.outdent(selection),
-        Command::MoveUp => page.move_up(selection),
-        Command::MoveDown => page.move_down(selection),
+pub fn run(command: Command, text: &str, selections: &[Selection], folded: &[usize]) -> Option<Change> {
+    let page = Page::new(text, folded);
+    match (command, selections) {
+        (Command::Delete, _) => Some(page.delete(&page.groups(selections, false))),
+        (Command::NewBlock | Command::LineBreak, [one]) => Some(page.split_at(command, *one)),
+        (Command::NewBlock | Command::LineBreak, _) => Some(split_each(command, text, selections, folded)),
+        (_, [one]) => page.restructure(command, *one),
+        _ => restructure_each(command, text, selections, folded),
     }
+}
+
+/// 여러 곳에서 줄을 나눈다. 아래에서부터 나누면 위쪽의 자리가 바뀌지 않는다.
+fn split_each(command: Command, text: &str, selections: &[Selection], folded: &[usize]) -> Change {
+    let mut order: Vec<usize> = (0..selections.len()).collect();
+    order.sort_by_key(|n| std::cmp::Reverse(selections[*n].range().0));
+    let mut out = selections.to_vec();
+    let mut now = text.to_owned();
+    let mut below: Vec<usize> = Vec::new();
+    for n in order {
+        let change = Page::new(&now, folded).split_at(command, selections[n]);
+        let next = apply(&now, &change.edits);
+        let lines = |t: &str| t.matches('\n').count();
+        for m in &below {
+            out[*m] = out[*m].map(|p| Position { line: p.line + lines(&next) - lines(&now), ..p });
+        }
+        out[n] = change.selections[0];
+        below.push(n);
+        now = next;
+    }
+    Change { edits: vec![difference(text, &now)], selections: out, order: None }
+}
+
+/// 떨어진 여러 묶음을 하나씩 옮긴다. 옮기는 쪽에 가까운 묶음부터 옮겨야 서로 막지 않는다.
+fn restructure_each(
+    command: Command,
+    text: &str,
+    selections: &[Selection],
+    folded: &[usize],
+) -> Option<Change> {
+    let page = Page::new(text, folded);
+    let mut groups = page.groups(selections, matches!(command, Command::MoveUp | Command::MoveDown));
+    if command == Command::MoveDown {
+        groups.reverse();
+    }
+    let mut now = text.to_owned();
+    let mut order: Vec<usize> = (0..page.blocks.len()).collect();
+    for group in groups {
+        let at = |old: usize| order.iter().position(|o| *o == old);
+        let (Some(first), Some(last)) = (at(group.first), at(group.last)) else { continue };
+        let page = Page::new(&now, &[]);
+        let (first, last) = page.lines_of(first, last);
+        let whole = Selection { anchor: Position { line: first, column: 0 }, head: page.end_of(last) };
+        let Some(change) = page.restructure(command, whole) else { continue };
+        let moved = change.order.unwrap_or_default();
+        order = moved.into_iter().flatten().map(|o| order[o]).collect();
+        now = apply(&now, &change.edits);
+    }
+    if now == text {
+        return None;
+    }
+    let next = Page::new(&now, &[]);
+    let mut to = vec![0; order.len()];
+    for (new, old) in order.iter().enumerate() {
+        to[*old] = new;
+    }
+    // 커서는 있던 Block의 같은 줄, 같은 글자를 따라간다.
+    let follow = |p: Position| {
+        let old = page.block_at(p.line);
+        let line = next.blocks[to[old]].first + (p.line - page.blocks[old].first);
+        let column = next.text_column(line) + p.column.saturating_sub(page.text_column(p.line));
+        Position { line, column }
+    };
+    Some(Change {
+        edits: vec![difference(text, &now)],
+        selections: selections.iter().map(|s| s.map(follow)).collect(),
+        order: Some(order.into_iter().map(Some).collect()),
+    })
+}
+
+/// `prev`를 `next`로 바꾸는 가장 짧은 수정 하나.
+fn difference(prev: &str, next: &str) -> Edit {
+    let same = |(a, b): &(char, char)| a == b;
+    let head: usize = prev.chars().zip(next.chars()).take_while(same).map(|(c, _)| c.len_utf8()).sum();
+    let (old, new) = (&prev[head..], &next[head..]);
+    let tail: usize =
+        old.chars().rev().zip(new.chars().rev()).take_while(same).map(|(c, _)| c.len_utf8()).sum();
+    Edit {
+        start: position(prev, head),
+        end: position(prev, prev.len() - tail),
+        text: new[..new.len() - tail].to_owned(),
+    }
+}
+
+fn position(text: &str, offset: usize) -> Position {
+    let before = &text[..offset];
+    let start = before.rfind('\n').map_or(0, |n| n + 1);
+    Position { line: before.matches('\n').count(), column: utf16(&before[start..]) }
+}
+
+/// Block Selection의 한 묶음. 늘리는 동안 움직이지 않는 쪽과 움직이는 쪽의 Block이다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Pick {
+    pub anchor: usize,
+    pub head: usize,
+}
+
+/// 선택이 하나라도 Block 경계를 넘으면 모든 선택을 Block 단위로 바꾼다.
+pub fn pick(text: &str, selections: &[Selection]) -> Option<Vec<Pick>> {
+    let page = Page::new(text, &[]);
+    let ends = |s: &Selection| {
+        let (start, end) = s.range();
+        // 줄 맨 앞까지 고른 것은 그 앞줄까지 고른 것이다.
+        let last = if end.column == 0 && end.line > start.line { end.line - 1 } else { end.line };
+        (page.block_at(start.line), page.block_at(last), s.head < s.anchor)
+    };
+    let crosses = |s: &Selection| s.anchor.line != s.head.line && page.block_at(s.anchor.line) != page.block_at(s.head.line);
+    selections.iter().any(crosses).then(|| {
+        let picks = selections.iter().map(|s| match ends(s) {
+            (first, last, true) => Pick { anchor: last, head: first },
+            (first, last, false) => Pick { anchor: first, head: last },
+        });
+        merge(&page, picks.collect())
+    })
+}
+
+/// Block Selection을 한 Block씩 늘리거나 줄인다.
+pub fn extend(text: &str, picks: &[Pick], down: bool, folded: &[usize]) -> Vec<Pick> {
+    let page = Page::new(text, folded);
+    let visible = page.visible();
+    let picks = picks.iter().map(|pick| {
+        let before = page.span(*pick);
+        let mut at = visible.partition_point(|b| *b < pick.head);
+        loop {
+            let next = if down { at + 1 } else { at.wrapping_sub(1) };
+            let Some(head) = visible.get(next) else { return *pick };
+            let pick = Pick { head: *head, ..*pick };
+            if page.span(pick) != before {
+                return pick;
+            }
+            at = next;
+        }
+    });
+    merge(&page, picks.collect())
+}
+
+/// 겹친 묶음을 합친다.
+fn merge(page: &Page, mut picks: Vec<Pick>) -> Vec<Pick> {
+    picks.sort_by_key(|p| page.span(*p));
+    let mut out: Vec<Pick> = Vec::new();
+    for pick in picks {
+        let (first, last) = page.span(pick);
+        match out.last_mut() {
+            Some(prev) if page.span(*prev).1 >= first => {
+                let (start, end) = (page.span(*prev).0, page.span(*prev).1.max(last));
+                *prev = if prev.head < prev.anchor {
+                    Pick { anchor: end, head: start }
+                } else {
+                    Pick { anchor: start, head: end }
+                };
+            }
+            _ => out.push(pick),
+        }
+    }
+    out
+}
+
+/// `picks`를 나타내는 편집기의 선택. 첫 줄의 `- `는 넣지 않아서, 글자를 입력해도 Block으로 남는다.
+pub fn picked(text: &str, picks: &[Pick]) -> Vec<Selection> {
+    let page = Page::new(text, &[]);
+    let select = |pick: &Pick| {
+        let (first, last) = page.span(*pick);
+        let line = page.blocks[first].first;
+        let start = Position { line, column: page.text_column(line) };
+        let end = page.end_of(page.blocks[last].last);
+        if pick.head < pick.anchor {
+            Selection { anchor: end, head: start }
+        } else {
+            Selection { anchor: start, head: end }
+        }
+    };
+    picks.iter().map(select).collect()
+}
+
+/// `picks`가 차지하는 줄의 첫 줄과 마지막 줄.
+pub fn picked_lines(text: &str, picks: &[Pick]) -> Vec<(usize, usize)> {
+    let page = Page::new(text, &[]);
+    picks.iter().map(|p| page.span(*p)).map(|(first, last)| page.lines_of(first, last)).collect()
+}
+
+/// `picks`가 고른 Block의 수.
+pub fn picked_count(text: &str, picks: &[Pick]) -> usize {
+    let page = Page::new(text, &[]);
+    picks.iter().map(|p| page.span(*p)).map(|(first, last)| last - first + 1).sum()
+}
+
+/// 선택이 닿은 Block을 자식과 함께, 가장 얕은 것이 맨 앞에 오게 내어쓴 텍스트.
+pub fn copy(text: &str, selections: &[Selection]) -> String {
+    let page = Page::new(text, &[]);
+    let groups = page.groups(selections, false);
+    let lines = groups.iter().flat_map(|g| {
+        let (first, last) = page.lines_of(g.first, g.last);
+        page.lines[first..=last].iter().map(|l| &l[indent_of(l).min(g.depth * INDENT)..])
+    });
+    lines.collect::<Vec<_>>().join("\n")
+}
+
+/// `pasted`를 붙인다. 줄이 하나이고 Block이 아니면 편집기에 맡긴다(`None`).
+///
+/// Block이면 지금 Block 다음에 같은 깊이로 놓고, `replace`면 선택이 닿은 Block을 대신한다.
+/// Block이 아닌 여러 줄은 지금 Block의 이어지는 줄이 된다.
+pub fn paste(text: &str, selections: &[Selection], pasted: &str, replace: bool) -> Option<Change> {
+    let pasted = pasted.replace("\r\n", "\n").replace('\t', "  ");
+    let pasted = pasted.trim_end_matches('\n');
+    let selection = selections.last()?;
+    let page = Page::new(text, &[]);
+    if bullet(pasted.split('\n').next()?).is_none() {
+        if !pasted.contains('\n') || replace {
+            return None;
+        }
+        let (start, end) = selection.range();
+        let start = Position { column: start.column.max(page.text_column(start.line)), ..start };
+        let depth = page.blocks[page.block_at(start.line)].depth;
+        let inserted = pasted.replace('\n', &format!("\n{}", " ".repeat((depth + 1) * INDENT)));
+        let last = inserted.rsplit('\n').next()?;
+        return Some(Change {
+            selections: vec![Selection::caret(start.line + pasted.matches('\n').count(), utf16(last))],
+            edits: vec![Edit { start, end: end.max(start), text: inserted }],
+            order: None,
+        });
+    }
+
+    let base = pasted.split('\n').filter(|l| bullet(l).is_some()).map(indent_of).min()?;
+    let groups = page.groups(if replace { selections } else { std::slice::from_ref(selection) }, false);
+    let group = groups[0];
+    let block = &page.blocks[group.first];
+    let empty = group.first == group.last && block.text.is_empty();
+    let shift = " ".repeat(group.depth * INDENT);
+    let lines: Vec<String> =
+        pasted.split('\n').map(|l| format!("{shift}{}", &l[indent_of(l).min(base)..])).collect();
+    let count = parse(&lines.join("\n")).len();
+
+    let kept: Vec<usize> = if replace || empty {
+        (0..page.blocks.len()).filter(|b| !groups.iter().any(|g| (g.first..=g.last).contains(b))).collect()
+    } else {
+        (0..page.blocks.len()).collect()
+    };
+    let before = kept.iter().filter(|b| **b < group.first || !(replace || empty) && **b <= group.last).count();
+    let rows = |blocks: &[usize]| -> Vec<String> {
+        blocks
+            .iter()
+            .flat_map(|b| page.lines[page.blocks[*b].first..=page.blocks[*b].last].iter())
+            .map(|l| (*l).to_owned())
+            .collect()
+    };
+    let (above, below) = (rows(&kept[..before]), rows(&kept[before..]));
+    let caret = above.len() + lines.len() - 1;
+    let column = utf16(lines.last()?);
+    let next = [above, lines, below].concat().join("\n");
+    let mut order: Vec<Option<usize>> = kept.into_iter().map(Some).collect();
+    order.splice(before..before, std::iter::repeat_n(None, count));
+    Some(Change {
+        edits: vec![difference(text, &next)],
+        selections: vec![Selection::caret(caret, column)],
+        order: Some(order),
+    })
 }
 
 /// `edits`를 적용한 텍스트.
@@ -156,7 +414,7 @@ struct Page<'a> {
 }
 
 /// 함께 움직이는 Block들: 선택이 닿은 Block과 그 자식. 양 끝을 포함한다.
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 struct Group {
     first: usize,
     last: usize,
@@ -164,7 +422,101 @@ struct Group {
     depth: usize,
 }
 
-impl Page<'_> {
+impl<'a> Page<'a> {
+    fn new(text: &'a str, folded: &'a [usize]) -> Self {
+        Page { lines: text.split('\n').collect(), blocks: parse(text), folded }
+    }
+
+    fn split_at(&self, command: Command, selection: Selection) -> Change {
+        match command {
+            Command::LineBreak => self.line_break(selection),
+            _ => self.new_block(selection),
+        }
+    }
+
+    fn restructure(&self, command: Command, selection: Selection) -> Option<Change> {
+        match command {
+            Command::Indent => self.indent(selection),
+            Command::Outdent => self.outdent(selection),
+            Command::MoveUp => self.move_up(selection),
+            Command::MoveDown => self.move_down(selection),
+            _ => None,
+        }
+    }
+
+    /// 선택마다 함께 움직일 Block들. 겹치면 합치고, `adjacent`면 붙어 있는 형제도 합친다.
+    fn groups(&self, selections: &[Selection], adjacent: bool) -> Vec<Group> {
+        let mut groups: Vec<Group> = selections.iter().map(|s| self.group(*s)).collect();
+        groups.sort_by_key(|g| (g.first, g.last));
+        let mut out: Vec<Group> = Vec::new();
+        for g in groups {
+            match out.last_mut() {
+                Some(p) if g.first <= p.last || adjacent && g.first == p.last + 1 && g.depth == p.depth => {
+                    p.last = p.last.max(g.last);
+                    p.depth = p.depth.min(g.depth);
+                }
+                _ => out.push(g),
+            }
+        }
+        out
+    }
+
+    /// 접혀서 숨지 않은 Block들.
+    fn visible(&self) -> Vec<usize> {
+        let mut out = Vec::new();
+        let mut n = 0;
+        while n < self.blocks.len() {
+            out.push(n);
+            n = if self.folded.contains(&n) { self.subtree_end(n, self.blocks[n].depth) } else { n } + 1;
+        }
+        out
+    }
+
+    /// `pick`이 고른 첫 Block과 마지막 Block. 고른 Block의 자식까지 넣는다.
+    fn span(&self, pick: Pick) -> (usize, usize) {
+        let (first, touched) = (pick.anchor.min(pick.head), pick.anchor.max(pick.head));
+        let depth = self.blocks[first..=touched].iter().map(|b| b.depth).min().unwrap_or(0);
+        (first, self.subtree_end(touched, depth))
+    }
+
+    fn delete(&self, groups: &[Group]) -> Change {
+        let gone = |b: &usize| groups.iter().any(|g| (g.first..=g.last).contains(b));
+        let kept: Vec<usize> = (0..self.blocks.len()).filter(|b| !gone(b)).collect();
+        if kept.is_empty() {
+            let end = self.end_of(self.lines.len() - 1);
+            let start = Position { line: 0, column: 0 };
+            return Change {
+                edits: vec![Edit { start, end, text: BULLET.to_owned() }],
+                selections: vec![Selection::caret(0, BULLET.len())],
+                order: Some(vec![None]),
+            };
+        }
+        let mut edits = Vec::new();
+        for g in groups {
+            let (first, last) = self.lines_of(g.first, g.last);
+            let (start, end) = match first.checked_sub(1) {
+                Some(above) => (self.end_of(above), self.end_of(last)),
+                None => (Position { line: 0, column: 0 }, Position { line: last + 1, column: 0 }),
+            };
+            edits.push(Edit { start, end, text: String::new() });
+        }
+        // 커서는 바로 위에 보이던 Block의 끝으로, 위가 없으면 남은 첫 Block의 앞으로 간다.
+        let above = self.visible().into_iter().rfind(|b| *b < groups[0].first && kept.contains(b));
+        let line = above.map_or(0, |b| self.blocks[b].last);
+        let selection = match above {
+            Some(_) => Selection::caret(line, self.end_of(line).column),
+            None => Selection::caret(0, self.text_column(self.blocks[kept[0]].first)),
+        };
+        // 맨 앞 묶음을 지우면서 바로 다음 묶음의 앞 줄바꿈까지 지웠으면 겹치지 않게 한다.
+        for n in 1..edits.len() {
+            if edits[n].start < edits[n - 1].end {
+                edits[n].start = edits[n - 1].end;
+                edits[n].end = Position { line: edits[n].end.line + 1, column: 0 };
+            }
+        }
+        Change { edits, selections: vec![selection], order: Some(kept.into_iter().map(Some).collect()) }
+    }
+
     fn block_at(&self, line: usize) -> usize {
         self.blocks.partition_point(|b| b.last < line).min(self.blocks.len() - 1)
     }
@@ -212,7 +564,7 @@ impl Page<'_> {
             // 글머리 기호보다 앞: 이 Block 위에 만든다.
             return Change {
                 edits: vec![Edit { start: at(0), end: at(0), text: format!("{prefix}\n") }],
-                selection: Selection::caret(line + 1, start.column),
+                selections: vec![Selection::caret(line + 1, start.column)],
                 order: None,
             };
         }
@@ -221,7 +573,7 @@ impl Page<'_> {
             let selection = Selection::caret(line, prefix.len());
             return Change {
                 edits: vec![Edit { start: at(0), end: at(text_column), text: prefix }],
-                selection,
+                selections: vec![selection],
                 order: None,
             };
         }
@@ -243,7 +595,7 @@ impl Page<'_> {
         let rest = [&[first], &self.lines[end.line + 1..=last]].concat().join("\n");
         let removed = last - start.line;
         Change {
-            selection: Selection::caret(below.line - removed + 1, prefix.len()),
+            selections: vec![Selection::caret(below.line - removed + 1, prefix.len())],
             edits: vec![
                 Edit { start, end: self.end_of(last), text: String::new() },
                 Edit { start: below, end: below, text: format!("\n{prefix}{rest}") },
@@ -262,7 +614,7 @@ impl Page<'_> {
     fn split(&self, start: Position, end: Position, prefix: String) -> Change {
         let start = Position { column: start.column.max(self.text_column(start.line)), ..start };
         Change {
-            selection: Selection::caret(start.line + 1, prefix.len()),
+            selections: vec![Selection::caret(start.line + 1, prefix.len())],
             edits: vec![Edit { start, end: end.max(start), text: format!("\n{prefix}") }],
             order: None,
         }
@@ -307,7 +659,7 @@ impl Page<'_> {
     }
 
     fn in_place(&self, edits: Vec<Edit>, selection: Selection) -> Change {
-        Change { edits, selection, order: Some((0..self.blocks.len()).collect()) }
+        Change { edits, selections: vec![selection], order: Some((0..self.blocks.len()).map(Some).collect()) }
     }
 
     fn move_up(&self, selection: Selection) -> Option<Change> {
@@ -359,8 +711,8 @@ impl Page<'_> {
                 selection.map(|p| Position { line: p.line - a_len, ..p }),
             )
         };
-        let order = (0..a).chain(b..=last).chain(a..b).chain(last + 1..self.blocks.len()).collect();
-        Some(Change { edits, selection, order: Some(order) })
+        let order = (0..a).chain(b..=last).chain(a..b).chain(last + 1..self.blocks.len()).map(Some).collect();
+        Some(Change { edits, selections: vec![selection], order: Some(order) })
     }
 }
 
@@ -368,7 +720,7 @@ impl Page<'_> {
 mod tests {
     use super::Command::*;
     use super::*;
-    use crate::outline::Outline;
+    use crate::outline::{Outline, Removed};
 
     /// 커서(`|`)나 선택(`«`에서 `|`까지)이 표시된 텍스트.
     fn marked(text: &str) -> (String, Selection) {
@@ -385,16 +737,16 @@ mod tests {
     #[track_caller]
     fn check(command: Command, before: &str, after: &str) {
         let (text, selection) = marked(before);
-        let change = run(command, &text, selection, &[]).expect("바뀌어야 한다");
-        assert_eq!((apply(&text, &change.edits), change.selection), marked(after));
+        let change = run(command, &text, &[selection], &[]).expect("바뀌어야 한다");
+        assert_eq!((apply(&text, &change.edits), change.selections[0]), marked(after));
     }
 
     #[test]
     fn new_block_after_folded_children() {
         let check = |before: &str, after: &str| {
             let (text, selection) = marked(before);
-            let change = run(NewBlock, &text, selection, &[0]).unwrap();
-            assert_eq!((apply(&text, &change.edits), change.selection), marked(after));
+            let change = run(NewBlock, &text, &[selection], &[0]).unwrap();
+            assert_eq!((apply(&text, &change.edits), change.selections[0]), marked(after));
         };
         check("- 가|\n  - 자식\n- 나", "- 가\n  - 자식\n- |\n- 나");
         check("- 가|나\n  둘째\n  - 자식", "- 가\n  - 자식\n- |나\n  둘째");
@@ -404,7 +756,7 @@ mod tests {
     #[track_caller]
     fn nothing(command: Command, before: &str) {
         let (text, selection) = marked(before);
-        assert_eq!(run(command, &text, selection, &[]), None);
+        assert_eq!(run(command, &text, &[selection], &[]), None);
     }
 
     #[test]
@@ -472,16 +824,16 @@ mod tests {
         let steps = [MoveDown, Indent, MoveUp, Outdent, MoveUp];
         let (mut text, mut selection) = marked("- 같음|\n  - 자식\n- 같음\n  - 자식\n- 같음");
         let mut outline = Outline::default();
-        outline.update(&text);
+        outline.update(&text, &mut Removed::default());
         let id = outline.blocks()[0].id.clone();
         let mut all: Vec<String> = outline.blocks().iter().map(|b| b.id.clone()).collect();
         all.sort();
         let mut ran = 0;
         for step in steps {
-            let Some(change) = run(step, &text, selection, &[]) else { continue };
+            let Some(change) = run(step, &text, &[selection], &[]) else { continue };
             text = apply(&text, &change.edits);
-            selection = change.selection;
-            outline.rearrange(&text, &change.order.unwrap());
+            selection = change.selections[0];
+            outline.rearrange(&text, &change.order.unwrap(), &mut Removed::default());
             let at = parse(&text).iter().position(|b| b.first == selection.head.line).unwrap();
             assert_eq!(outline.blocks()[at].id, id, "{step:?}");
             let mut ids: Vec<String> = outline.blocks().iter().map(|b| b.id.clone()).collect();
@@ -519,5 +871,110 @@ mod tests {
         // 실행 취소로 돌아온 줄.
         assert_eq!(raw_newline("- 가", "- \n- 가"), None);
         assert_eq!(raw_newline("- 가\n  나", "- 가\n  \n  나"), None);
+    }
+
+    /// `«`와 `|`로 표시한 선택 여러 개. 선택마다 둘 다 표시한다.
+    fn many(text: &str) -> (String, Vec<Selection>) {
+        let mut out = Vec::new();
+        let mut open: Vec<(char, Position)> = Vec::new();
+        for (line, l) in text.split('\n').enumerate() {
+            let mut column = 0;
+            for c in l.chars() {
+                if !matches!(c, '|' | '«') {
+                    column += c.len_utf16();
+                    continue;
+                }
+                let at = Position { line, column };
+                match open.pop() {
+                    Some(('«', anchor)) => out.push(Selection { anchor, head: at }),
+                    Some((_, head)) => out.push(Selection { anchor: at, head }),
+                    None => open.push((c, at)),
+                }
+            }
+        }
+        (text.replace(['|', '«'], ""), out)
+    }
+
+    #[track_caller]
+    fn check_many(command: Command, before: &str, after: &str) {
+        let (text, selections) = many(before);
+        let change = run(command, &text, &selections, &[]).expect("바뀌어야 한다");
+        assert_eq!((apply(&text, &change.edits), change.selections), many(after));
+    }
+
+    #[test]
+    fn every_caret_splits_its_block() {
+        check_many(NewBlock, "- 가«|나\n  - 다«|라«|마", "- 가\n- «|나\n  - 다\n  - «|라\n  - «|마");
+        check_many(LineBreak, "- 가«|나\n- 다«|", "- 가\n  «|나\n- 다\n  «|");
+    }
+
+    #[test]
+    fn separate_groups_move_together() {
+        check_many(Indent, "- 가\n- 나«|\n- 다\n- 라«|\n  - 마", "- 가\n  - 나«|\n- 다\n  - 라«|\n    - 마");
+        check_many(MoveUp, "- 가\n- 나«|\n- 다\n- 라«|\n  - 마", "- 나«|\n- 가\n- 라«|\n  - 마\n- 다");
+        check_many(MoveDown, "- 가«|\n- 나\n- 다«|\n- 라", "- 나\n- 가«|\n- 라\n- 다«|");
+        // 맨 위에 붙어 있는 형제들은 서로 앞지르지 않는다.
+        let (text, selections) = many("- 가«|\n- 나«|\n- 다");
+        assert_eq!(run(MoveUp, &text, &selections, &[]), None);
+    }
+
+    #[test]
+    fn delete_takes_whole_blocks() {
+        check(Delete, "- 가\n- 나«나\n  - 다\n- 라|라\n  - 마\n- 바", "- 가|\n- 바");
+        check(Delete, "- 가|\n  - 나\n- 다", "- |다");
+        check(Delete, "- 가|\n  - 나", "- |");
+        let (text, selections) = many("- 가«|\n- 나«|\n- 다\n- 라«|");
+        let change = run(Delete, &text, &selections, &[]).unwrap();
+        assert_eq!(apply(&text, &change.edits), "- 다");
+        assert_eq!(change.order, Some(vec![Some(2)]));
+    }
+
+    #[test]
+    fn a_selection_over_a_border_becomes_blocks() {
+        let picked_as = |before: &str| {
+            let (text, selections) = many(before);
+            pick(&text, &selections).map(|picks| picked(&text, &picks))
+        };
+        assert_eq!(picked_as("- 가«나\n  둘|째\n- 다"), None);
+        assert_eq!(picked_as("- 가«나\n- 다|라\n  - 마"), Some(many("- «가나\n- 다라\n  - 마|").1));
+        assert_eq!(picked_as("- 가|나\n- 다«라"), Some(many("- |가나\n- 다라«").1));
+        // 하나만 넘어도 모두 바뀐다.
+        assert_eq!(
+            picked_as("- 가«나\n- 다|라\n- 마\n- 바«|사"),
+            Some(many("- «가나\n- 다라|\n- 마\n- «바사|").1)
+        );
+    }
+
+    #[test]
+    fn blocks_are_picked_one_by_one() {
+        let text = "- 가\n  - 나\n  - 다\n- 라\n- 마";
+        let step = |pick: Pick, down, folded: &[usize]| extend(text, &[pick], down, folded)[0];
+        let one = Pick { anchor: 1, head: 1 };
+        let two = step(one, true, &[]);
+        assert_eq!(two, Pick { anchor: 1, head: 2 });
+        assert_eq!(step(two, false, &[]), one);
+        assert_eq!(step(one, false, &[]), Pick { anchor: 1, head: 0 });
+        // 자식까지 이미 골랐으므로 다음 형제로 넘어간다.
+        assert_eq!(step(Pick { anchor: 0, head: 0 }, true, &[]), Pick { anchor: 0, head: 3 });
+        // 접혀서 보이지 않는 자식은 건너뛴다.
+        assert_eq!(step(Pick { anchor: 3, head: 3 }, false, &[0]), Pick { anchor: 3, head: 0 });
+        assert_eq!(step(Pick { anchor: 4, head: 4 }, true, &[]), Pick { anchor: 4, head: 4 });
+    }
+
+    #[test]
+    fn copied_blocks_paste_at_the_depth_of_the_caret() {
+        let (text, selections) = marked("- 가\n  - 나«\n    - 다\n  - 라|");
+        let copied = copy(&text, &[selections]);
+        assert_eq!(copied, "- 나\n  - 다\n- 라");
+        let check = |before: &str, pasted: &str, replace, after: &str| {
+            let (text, selection) = marked(before);
+            let change = paste(&text, &[selection], pasted, replace).expect("바뀌어야 한다");
+            assert_eq!((apply(&text, &change.edits), change.selections[0]), marked(after));
+        };
+        check("- 가\n  - 마|\n- 바", &copied, false, "- 가\n  - 마\n  - 나\n    - 다\n  - 라|\n- 바");
+        check("- 가\n  - |\n- 바", &copied, false, "- 가\n  - 나\n    - 다\n  - 라|\n- 바");
+        check("- 가\n- «마\n- 바|", "    - 나", true, "- 가\n- 나|");
+        check("  - 가|나", "하나\n둘", false, "  - 가하나\n    둘|나");
+        assert_eq!(paste("- 가", &[Selection::caret(0, 3)], "한 줄", false), None);
     }
 }
