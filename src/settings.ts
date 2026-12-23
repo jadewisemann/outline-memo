@@ -1,7 +1,10 @@
 import { computed, keymap, signal } from "nsh";
 import { Settings } from "outline-core";
-import type { Command } from "./commands";
 import type { Plugin } from "./plugins";
+import { notice } from "./ui";
+
+/** 키를 정하는 데 필요한 만큼의 명령. */
+type AnyCommand = { id: string; key: string };
 
 type Values = Record<string, unknown>;
 
@@ -28,13 +31,23 @@ export function openSettings(path: string, changed: () => void) {
   setInterval(() => file!.reload() && read(), POLL);
 }
 
+/** `keys`가 가리키는 값을 바꾸고 저장한다. `value`가 없으면 지워서 기본값으로 되돌린다. */
+export function change(keys: string[], value?: unknown) {
+  try {
+    file!.set(keys, value === undefined ? undefined : JSON.stringify(value));
+  } catch (error) {
+    notice.set(String((error as Error).message ?? error));
+  }
+  read();
+}
+
 const section = (name: string): Values => {
   const value = values()[name];
   return value && typeof value === "object" ? (value as Values) : {};
 };
 
 /** 읽을 수 있는 키면 그대로, 아니면 `null`. 빈 글자는 키를 쓰지 않는다는 뜻이다. */
-const validKey = (key: unknown): string | null => {
+export const validKey = (key: unknown): string | null => {
   if (typeof key !== "string") return null;
   try {
     if (key) keymap.label(key);
@@ -49,7 +62,7 @@ export const pluginOn = (plugin: Plugin): boolean => {
   return typeof value === "boolean" ? value : plugin.on;
 };
 
-export const keyOf = (command: Command): string => validKey(section("keys")[command.id]) ?? command.key;
+export const keyOf = (command: AnyCommand): string => validKey(section("keys")[command.id]) ?? command.key;
 
 /** 설정에서 잘못된 곳. 잘못된 값 자리에는 기본값을 쓴다. */
 export const problems = computed(() => {

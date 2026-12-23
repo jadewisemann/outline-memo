@@ -1,8 +1,8 @@
 import { Clipboard } from "nsh";
 import type { BlockCommand } from "outline-core";
-import type { Command, PageContext } from "./commands";
+import type { PageCommand, PageContext } from "./commands";
 
-const block = (id: string, title: string, key: string, command: BlockCommand): Command => ({
+const block = (id: string, title: string, key: string, command: BlockCommand): PageCommand => ({
   id: `block.${id}`,
   title,
   key,
@@ -12,7 +12,7 @@ const block = (id: string, title: string, key: string, command: BlockCommand): C
 const copy = ({ vault }: PageContext) => void Clipboard.writeText(vault.copy());
 
 /** 끌 수 없는 편집 명령. */
-export const blockCommands: Command[] = [
+export const blockCommands: PageCommand[] = [
   block("new", "새 Block", "enter", "newBlock"),
   block("lineBreak", "Block 안에서 줄바꿈", "shift+enter", "lineBreak"),
   block("indent", "들여쓰기", "tab", "indent"),

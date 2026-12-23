@@ -31,9 +31,15 @@ async function configure(app: App, path: string, keys: string[], value?: unknown
   await app.clock?.runFor(1000);
 }
 const saved = (path: string) => new Vault(path).openPage().text;
-const lines = (app: App) => app.texts();
+/** 편집기에 보이는 줄. 화면의 글은 사이드바, 편집기, 상태 표시줄 순서로 놓이고, 상태 표시줄은
+ * Vault 이름으로 시작한다. */
+function lines(app: App) {
+  const texts = app.texts();
+  const vault = app.storage().lastVault.replace(/^.*\/|\.db$/g, "");
+  return texts.slice(app.count("id:sidebar-row"), texts.lastIndexOf(vault));
+}
 /** 접힌 줄과 접기 표시를 뺀, 보이는 줄. */
-const shown = (app: App) => app.texts().filter((t) => !/^[\s⋯⌄›]*$/.test(t)).map((t) => t.replace(/ ⋯ ?$/, ""));
+const shown = (app: App) => lines(app).filter((t) => !/^[\s⋯⌄›]*$/.test(t)).map((t) => t.replace(/ ⋯ ?$/, ""));
 
 test("새 Vault는 빈 Block 하나로 시작한다", async () => {
   const app = await openVault(newVault());
@@ -375,6 +381,49 @@ test("설정 파일에서 Plugin을 끄면 앱을 다시 켜지 않아도 서식
   expect(color()).toBe(marker);
   await press(app, "mod+shift+b");
   expect(saved(path)).toBe("- **가******");
+});
+
+/** 목록을 `query`로 좁혀 맨 위의 것을 고른다. */
+async function choose(app: App, list: string, query: string) {
+  await app.type(`id:${list}-query`, query);
+  await press(app, "enter");
+}
+
+test("설정 화면에서 Plugin을 끄고 켜면 파일에 저장된다", async () => {
+  const { app, path } = await openWith("- **가**");
+  const marker = app.spanStyle("text:**가").color;
+  await press(app, "mod+,");
+  await choose(app, "settings", "마크다운 서식 plugin");
+  expect(app.texts()).toContain("[ ] 마크다운 서식");
+  expect(JSON.parse(new Settings(settingsOf(path)).json())).toEqual({ plugins: { markdown: false } });
+  expect(app.spanStyle("text:**가").color === marker).toBe(false);
+  await press(app, "enter", "escape");
+  expect(app.spanStyle("text:**가").color).toBe(marker);
+  await app.type("id:page", "!"); // 닫으면 편집기로 돌아온다
+  expect(saved(path)).toBe("- **가**!");
+});
+
+test("설정 화면에서 바꾼 키가 편집기의 기본 키보다 먼저 동작한다", async () => {
+  const { app, path } = await openWith("- 가\n- 나");
+  await press(app, "mod+,");
+  await choose(app, "settings", "들여쓰기");
+  await press(app, "enter", "mod+]");
+  expect(JSON.parse(new Settings(settingsOf(path)).json())).toEqual({ keys: { "block.indent": "mod+]" } });
+  await press(app, "escape", "mod+]");
+  expect(saved(path)).toBe("- 가\n  - 나");
+  await press(app, "shift+tab", "tab"); // 옮긴 뒤 옛 키는 아무것도 하지 않는다
+  expect(saved(path)).toBe("- 가\n- 나");
+});
+
+test("설정 값 하나가 잘못되면 그 값만 기본값으로 쓰고 이유를 보여 준다", async () => {
+  const { app, path } = await openWith("- 가\n- 나");
+  await configure(app, path, ["keys", "block.indent"], "없는키+x");
+  await configure(app, path, ["keys", "block.outdent"], "mod+[");
+  expect(app.shows("text:/keys.block.indent/")).toBe(true);
+  await press(app, "tab");
+  expect(saved(path)).toBe("- 가\n  - 나");
+  await press(app, "mod+[");
+  expect(saved(path)).toBe("- 가\n- 나");
 });
 
 test("앱을 다시 열면 마지막 Vault와 Page, 내용이 그대로 열린다", async () => {

@@ -3,8 +3,10 @@ import { Editor, type EditorDecoration, type EditorFoldRange, type EditorRef, ty
 import type { Change, OpenPage, Vault } from "outline-core";
 import { blockCommands } from "./blocks";
 import { bindKeys, keyTable, type PageContext, type PageMode } from "./commands";
+import { reserved } from "./keys";
 import { active } from "./plugins";
 import { decorate, theme } from "./theme";
+import { returnFocusTo } from "./ui";
 
 /** 화면 위아래로 미리 꾸며 두는 줄의 수. */
 const MARGIN = 100;
@@ -120,7 +122,8 @@ export function PageEditor(props: { vault: Vault; page: OpenPage }) {
   effect(() => {
     if (!focused()) return;
     const now = mode();
-    return bindKeys(keyTable(commands().filter((c) => !c.mode || c.mode === now), page));
+    const table = keyTable(commands().filter((c) => !c.mode || c.mode === now), page);
+    return bindKeys({ ...reserved(), ...table });
   });
   cleanup(() => focused.set(false));
 
@@ -136,6 +139,7 @@ export function PageEditor(props: { vault: Vault; page: OpenPage }) {
     <Editor
       ref={(ref) => {
         editor = ref;
+        returnFocusTo(() => editor.focus());
         refold();
       }}
       testID="page"

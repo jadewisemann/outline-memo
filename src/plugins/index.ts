@@ -1,5 +1,5 @@
 import type { Syntax } from "outline-core";
-import type { Command } from "../commands";
+import type { PageCommand } from "../commands";
 import { pluginOn } from "../settings";
 import { markdown } from "./markdown";
 
@@ -14,7 +14,8 @@ export interface Plugin {
   on: boolean;
   /** 편집기에서 찾아 꾸밀 문법. */
   syntax?: Syntax;
-  commands?: Command[];
+  /** 편집기에 포커스가 있을 때 쓰는 명령. */
+  commands?: PageCommand[];
 }
 
 export const plugins: Plugin[] = [markdown];
