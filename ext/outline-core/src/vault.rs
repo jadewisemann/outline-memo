@@ -8,7 +8,10 @@ use std::{
 
 use rusqlite::{Connection, OptionalExtension, Result, functions::FunctionFlags, params};
 
-use crate::outline::{Block, Outline, new_id};
+use crate::{
+    outline::{Block, Outline, new_id},
+    tree::{self, Place},
+};
 
 /// Vault의 구조를 한 단계씩 만든다. `user_version`은 지금까지 적용한 단계의 수다.
 /// 이미 쓰고 있는 Vault가 있으므로 있던 단계는 고치지 않고 뒤에 더한다.
@@ -32,6 +35,33 @@ CREATE INDEX block_page ON block (page_id);
 ALTER TABLE page ADD COLUMN key TEXT NOT NULL DEFAULT '';
 UPDATE page SET key = name_key(name);
 CREATE UNIQUE INDEX page_key ON page (key);
+",
+    "
+CREATE TABLE folder (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    by_name INTEGER NOT NULL DEFAULT 0,
+    open INTEGER NOT NULL DEFAULT 1
+);
+INSERT INTO folder (id, name) VALUES ('root', '');
+CREATE TABLE section (
+    id TEXT PRIMARY KEY,
+    folder_id TEXT NOT NULL REFERENCES folder (id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    position INTEGER NOT NULL
+);
+CREATE TABLE item (
+    id TEXT PRIMARY KEY,
+    folder_id TEXT NOT NULL REFERENCES folder (id) ON DELETE CASCADE,
+    section_id TEXT REFERENCES section (id) ON DELETE SET NULL,
+    position INTEGER NOT NULL,
+    page_id TEXT REFERENCES page (id) ON DELETE CASCADE,
+    child_id TEXT UNIQUE REFERENCES folder (id) ON DELETE CASCADE,
+    CHECK ((page_id IS NULL) <> (child_id IS NULL)),
+    UNIQUE (folder_id, page_id)
+);
+INSERT INTO item (id, folder_id, position, page_id)
+    SELECT id, 'root', row_number() OVER (ORDER BY id) - 1, id FROM page;
 ",
 ];
 
@@ -130,10 +160,6 @@ impl Vault {
             .optional()
     }
 
-    pub fn pages(&self) -> Result<Vec<Page>> {
-        self.db.prepare("SELECT id, name FROM page ORDER BY id")?.query_map([], page)?.collect()
-    }
-
     /// 같은 이름으로 보는 Page.
     pub fn page_named(&self, name: &str) -> Result<Option<Page>> {
         self.db
@@ -141,18 +167,32 @@ impl Vault {
             .optional()
     }
 
-    /// `name`이라는 Page를 만든다. 이미 있으면 그 Page다.
-    pub fn create_page(&self, name: &str) -> Outcome<Page> {
+    /// Folder 트리를 한꺼번에 읽거나 고친다. 실패하면 아무것도 바뀌지 않는다.
+    pub fn tree<T, E: From<rusqlite::Error>>(
+        &mut self,
+        action: impl FnOnce(&Connection) -> std::result::Result<T, E>,
+    ) -> std::result::Result<T, E> {
+        let tx = self.db.transaction()?;
+        let done = action(&tx)?;
+        tx.commit()?;
+        Ok(done)
+    }
+
+    /// `name`이라는 Page를 만들어 `place`의 맨 아래에 넣는다. 이미 있으면 그 Page다.
+    pub fn create_page(&mut self, name: &str, place: &Place) -> Outcome<Page> {
         let name = valid_name(name)?;
         if let Some(page) = self.page_named(name)? {
             return Ok(page);
         }
         let page = Page { id: new_id(), name: name.to_owned() };
-        self.db.execute(
-            "INSERT INTO page (id, name, key) VALUES (?1, ?2, ?3)",
-            params![page.id, page.name, name_key(name)],
-        )?;
-        Ok(page)
+        self.tree(|db| {
+            db.execute(
+                "INSERT INTO page (id, name, key) VALUES (?1, ?2, ?3)",
+                params![page.id, page.name, name_key(name)],
+            )?;
+            tree::add_page(db, &page.id, place)?;
+            Ok(page)
+        })
     }
 
     pub fn rename_page(&self, id: &str, name: &str) -> Outcome<()> {
@@ -288,17 +328,17 @@ mod tests {
     #[test]
     fn names_differing_in_case_and_outer_spaces_are_one() {
         let dir = tempfile::tempdir().unwrap();
-        let vault = Vault::open(&dir.path().join("v.db")).unwrap();
-        let page = vault.create_page("  Rust 메모 ").unwrap();
+        let mut vault = Vault::open(&dir.path().join("v.db")).unwrap();
+        let page = vault.create_page("  Rust 메모 ", &Place::root()).unwrap();
         assert_eq!(page.name, "Rust 메모");
-        assert_eq!(vault.create_page("rust 메모").unwrap(), page);
-        let other = vault.create_page("Rust  메모").unwrap(); // 가운데 공백은 다른 이름이다
+        assert_eq!(vault.create_page("rust 메모", &Place::root()).unwrap(), page);
+        let other = vault.create_page("Rust  메모", &Place::root()).unwrap(); // 가운데 공백은 다른 이름이다
         assert!(matches!(vault.rename_page(&other.id, "RUST 메모"), Err(Error::Refused(_))));
         vault.rename_page(&page.id, "RUST 메모").unwrap();
-        let names: Vec<_> = vault.pages().unwrap().into_iter().map(|p| p.name).collect();
+        let names: Vec<_> = vault.tree(tree::rows).unwrap().into_iter().map(|r| r.name).collect();
         assert_eq!(names, ["RUST 메모", "Rust  메모"]);
         for name in ["", "  ", "가[[나", "가]]", "가\n나"] {
-            assert!(matches!(vault.create_page(name), Err(Error::Refused(_))), "{name:?}");
+            assert!(matches!(vault.create_page(name, &Place::root()), Err(Error::Refused(_))), "{name:?}");
         }
     }
 
@@ -307,7 +347,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("새 폴더/메모.db");
         let mut vault = Vault::open(&path).unwrap();
-        let page = vault.create_page("메모").unwrap();
+        let page = vault.create_page("메모", &Place::root()).unwrap();
         let mut outline = Outline::default();
         outline.update("- 하나\n  - 둘\n    이어지는 줄\n    - 셋\n  - 넷\n- 다섯", &mut Removed::default());
         outline.fold(1, true);
@@ -330,7 +370,7 @@ mod tests {
     fn a_child_of_a_removed_parent_is_saved_under_its_new_parent() {
         let dir = tempfile::tempdir().unwrap();
         let mut vault = Vault::open(&dir.path().join("v.db")).unwrap();
-        let page = vault.create_page("메모").unwrap();
+        let page = vault.create_page("메모", &Place::root()).unwrap();
         let mut outline = Outline::default();
         outline.update("- 가\n- 나\n  - 다", &mut Removed::default());
         vault.save(&page.id, &outline).unwrap();
@@ -345,7 +385,7 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let mut vault = Vault::open(&dir.path().join("v.db")).unwrap();
-        let page = vault.create_page("메모").unwrap();
+        let page = vault.create_page("메모", &Place::root()).unwrap();
         let mut outline = Outline::default();
         outline.update("- 같음\n  - 자식\n- 같음\n  - 자식", &mut Removed::default());
         vault.save(&page.id, &outline).unwrap();
@@ -362,5 +402,78 @@ mod tests {
             let now: Vec<&String> = saved.blocks().iter().map(|b| &b.id).collect();
             assert_eq!(now, order.map(|o| &ids[o]), "{command:?}");
         }
+    }
+
+    /// 사이드바를 줄마다 `들여쓰기 이름`으로. Folder는 `/`, Section은 `=`를 붙인다.
+    fn shown(vault: &mut Vault) -> Vec<String> {
+        let mark = |kind| match kind {
+            tree::Kind::Page => "",
+            tree::Kind::Folder => "/",
+            tree::Kind::Section => "=",
+        };
+        let rows = vault.tree(tree::rows).unwrap();
+        rows.iter().map(|r| format!("{}{}{}", " ".repeat(r.depth), r.name, mark(r.kind))).collect()
+    }
+    fn key(vault: &mut Vault, name: &str) -> String {
+        vault.tree(tree::rows).unwrap().into_iter().rfind(|r| r.name == name).unwrap().key
+    }
+    fn at(folder: &str, section: Option<&str>) -> Place {
+        Place { folder: folder.to_owned(), section: section.map(str::to_owned) }
+    }
+
+    #[test]
+    fn a_page_lives_in_many_folders_or_at_the_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut vault = Vault::open(&dir.path().join("v.db")).unwrap();
+        let page = vault.create_page("회의", &Place::root()).unwrap().id;
+        let work = vault.tree(|db| tree::create_folder(db, "일", &Place::root())).unwrap();
+        let inner = vault.tree(|db| tree::create_folder(db, "안", &at(&work, None))).unwrap();
+        for _ in 0..2 {
+            vault.tree(|db| tree::add_page(db, &page, &at(&work, None))).unwrap();
+        }
+        vault.tree(|db| tree::add_page(db, &page, &at(&inner, None))).unwrap();
+        assert_eq!(shown(&mut vault), ["일/", " 안/", "  회의", " 회의"]);
+        assert!(vault.tree(|db| tree::move_folder(db, &work, &inner)).is_err());
+
+        // Folder를 지우면 안의 Folder는 한 단계 나오고, Page는 다른 Folder에 남는다.
+        vault.tree(|db| tree::delete_folder(db, &work)).unwrap();
+        assert_eq!(shown(&mut vault), ["안/", " 회의"]);
+        vault.tree(|db| tree::delete_folder(db, &inner)).unwrap();
+        assert_eq!(shown(&mut vault), ["회의"]);
+        assert_eq!(vault.page(&page).unwrap().unwrap().name, "회의");
+    }
+
+    #[test]
+    fn items_move_through_sections() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut vault = Vault::open(&dir.path().join("v.db")).unwrap();
+        for name in ["나", "가"] {
+            vault.create_page(name, &Place::root()).unwrap();
+        }
+        let doing = vault.tree(|db| tree::create_section(db, "진행", tree::ROOT)).unwrap();
+        let kept = vault.tree(|db| tree::create_section(db, "보관", tree::ROOT)).unwrap();
+        vault.create_page("다", &at(tree::ROOT, Some(&doing))).unwrap();
+        assert_eq!(shown(&mut vault), ["나", "가", "진행=", "다", "보관="]);
+
+        let shift = |vault: &mut Vault, name: &str, down| {
+            let key = key(vault, name);
+            vault.tree(|db| tree::shift(db, &key, down))
+        };
+        shift(&mut vault, "나", true).unwrap();
+        assert_eq!(shown(&mut vault), ["가", "나", "진행=", "다", "보관="]);
+        shift(&mut vault, "나", true).unwrap();
+        assert_eq!(shown(&mut vault), ["가", "진행=", "나", "다", "보관="]);
+        shift(&mut vault, "다", true).unwrap();
+        shift(&mut vault, "다", true).unwrap(); // 더 갈 곳이 없다
+        assert_eq!(shown(&mut vault), ["가", "진행=", "나", "보관=", "다"]);
+        shift(&mut vault, "보관", false).unwrap();
+        assert_eq!(shown(&mut vault), ["가", "보관=", "다", "진행=", "나"]);
+
+        vault.tree(|db| tree::delete_section(db, &kept)).unwrap();
+        assert_eq!(shown(&mut vault), ["가", "다", "진행=", "나"]);
+        vault.tree(|db| tree::sort_by_name(db, tree::ROOT, true)).unwrap();
+        assert!(matches!(shift(&mut vault, "다", false), Err(Error::Refused(_))));
+        shift(&mut vault, "나", false).unwrap(); // Section은 넘을 수 있다
+        assert_eq!(shown(&mut vault), ["가", "나", "다", "진행="]);
     }
 }

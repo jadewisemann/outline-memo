@@ -1,15 +1,9 @@
-import { cleanup, computed, effect, List, type ListRef, signal, Text, View, type ViewRef } from "nsh";
+import { cleanup, effect, List, type ListRef, signal, Text, View, type ViewRef } from "nsh";
 import type { SidebarRow } from "outline-core";
 import { bindKeys, type Command, keyTable } from "./commands";
-import { newPage, renamePage } from "./pages";
+import { current, cursor, moveTo, remove, rename, rows, setOpen, shift, toggleSort } from "./tree";
 import { busy, returnFocusTo } from "./ui";
-import { openPage, revision, workspace } from "./workspace";
-
-interface SidebarContext {
-  /** 커서가 있는 줄. */
-  row: SidebarRow | undefined;
-  move(by: number): void;
-}
+import { openPage, workspace } from "./workspace";
 
 let view: ViewRef | undefined;
 export const focusSidebar = () => view?.focus();
@@ -23,36 +17,55 @@ export const focusEditor = () => toEditor();
 
 export const sidebarFocused = signal(false);
 
-export const sidebarCommands: Command<SidebarContext>[] = [
-  { id: "sidebar.up", title: "위로", key: "up", run: ({ move }) => move(-1) },
-  { id: "sidebar.down", title: "아래로", key: "down", run: ({ move }) => move(1) },
-  { id: "sidebar.open", title: "열기", key: "enter", run: ({ row }) => row && open(row) },
+const withRow = (run: (row: SidebarRow) => void) => () => {
+  const row = current();
+  if (row) run(row);
+};
+
+export const sidebarCommands: Command[] = [
+  { id: "sidebar.up", title: "위로", key: "up", run: () => moveTo(cursor() - 1) },
+  { id: "sidebar.down", title: "아래로", key: "down", run: () => moveTo(cursor() + 1) },
+  { id: "sidebar.open", title: "열기", key: "enter", run: withRow(open) },
+  {
+    id: "sidebar.expand",
+    title: "Folder 펼치기",
+    key: "right",
+    run: withRow((row) => row.kind === "folder" && setOpen(row, true)),
+  },
+  {
+    id: "sidebar.collapse",
+    title: "Folder 접기",
+    key: "left",
+    run: withRow((row) => {
+      if (row.kind === "folder" && row.open) setOpen(row, false);
+      else moveTo(rows().findIndex(({ id }) => id === row.place.folder));
+    }),
+  },
   { id: "sidebar.leave", title: "편집 화면으로", key: "escape", run: () => focusEditor() },
-  { id: "sidebar.new", title: "새 Page", key: "n", run: newPage },
-  { id: "sidebar.rename", title: "이름 바꾸기", key: "f2", run: ({ row }) => row && renamePage(row.id, row.name) },
+  { id: "sidebar.rename", title: "이름 바꾸기", key: "f2", run: withRow(rename) },
+  { id: "sidebar.delete", title: "지우기", key: "mod+backspace", run: withRow(remove) },
+  { id: "sidebar.moveUp", title: "위로 옮기기", key: "alt+shift+up", run: () => shift(false) },
+  { id: "sidebar.moveDown", title: "아래로 옮기기", key: "alt+shift+down", run: () => shift(true) },
+  { id: "sidebar.sort", title: "직접 정한 순서와 이름순 바꾸기", key: "mod+alt+s", run: toggleSort },
 ];
 
 function open(row: SidebarRow) {
+  if (row.kind === "folder") return setOpen(row, !row.open);
+  if (row.kind === "section") return;
   openPage(row.id);
-  focusEditor();
+  moveTo(rows().findIndex(({ key }) => key === row.key));
 }
+
+const label = ({ kind, name, depth, open }: SidebarRow) =>
+  "  ".repeat(depth) + (kind === "folder" ? (open ? "▾ " : "▸ ") : kind === "section" ? "── " : "") + name;
 
 export function Sidebar() {
   let list: ListRef | undefined;
-  const rows = computed(() => {
-    revision();
-    return workspace()?.vault.rows() ?? [];
-  });
-  /** 커서가 있는 줄의 ID. 줄이 옮겨 다녀도 따라간다. */
-  const at = signal<string | null>(null);
-  const index = computed(() => Math.max(0, rows().findIndex((row) => row.id === (at() ?? workspace()?.page.id))));
-  const move = (by: number) => {
-    const next = Math.max(0, Math.min(index() + by, rows().length - 1));
-    at.set(rows()[next]?.id ?? null);
-    list?.scrollToIndex({ index: next, viewPosition: 0.5, animated: false });
-  };
   effect(() => {
-    if (sidebarFocused() && !busy()) return bindKeys(keyTable(sidebarCommands, { row: rows()[index()], move }));
+    if (cursor() >= 0) list?.scrollToIndex({ index: cursor(), viewPosition: 0.5, animated: false });
+  });
+  effect(() => {
+    if (sidebarFocused() && !busy()) return bindKeys(keyTable(sidebarCommands, undefined));
   });
   cleanup(() => sidebarFocused.set(false));
   return (
@@ -75,22 +88,22 @@ export function Sidebar() {
         }}
         class="flex-1"
         each={rows()}
-        keyExtractor={(row) => row.id}
+        keyExtractor={(row) => row.key}
       >
         {(row, n) => (
           <View
-            class={`px-2 ${sidebarFocused() && n() === index() ? "bg-primary/20" : ""}`}
+            class={`px-2 ${sidebarFocused() && n() === cursor() ? "bg-primary/20" : ""}`}
             focusable={false}
             onPress={() => {
-              at.set(row().id);
+              moveTo(n());
               open(row());
             }}
           >
             <Text
               testID="sidebar-row"
-              class={`truncate ${row().id === workspace()?.page.id ? "text-primary" : "text-foreground"}`}
+              class={`truncate ${row().kind === "section" ? "text-muted-foreground" : row().id === workspace()?.page.id ? "text-primary" : "text-foreground"}`}
             >
-              {row().name}
+              {label(row())}
             </Text>
           </View>
         )}

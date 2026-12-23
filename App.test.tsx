@@ -492,6 +492,81 @@ test("Page를 만들고 사이드바에서 오가며 이름을 바꾼다", async
   expect(vault.openPage(vault.rows()[1].id).text).toBe("- 다나");
 });
 
+/** 새로 만들고 이름을 답한다. */
+async function make(app: App, kind: "page" | "folder" | "section", name: string) {
+  await press(app, { page: "mod+n", folder: "mod+shift+n", section: "mod+alt+n" }[kind]);
+  await answer(app, name);
+}
+
+test("Folder를 중첩하고 Page 하나를 여러 Folder에 넣는다", async () => {
+  const { app } = await openWith("- 가");
+  await press(app, "mod+0");
+  await make(app, "folder", "일");
+  await make(app, "folder", "회의");
+  await make(app, "page", "12월");
+  expect(side(app)).toEqual(["시작", "▾ 일", "  ▾ 회의", "    12월"]);
+  await press(app, "mod+shift+m", "enter"); // 지금 Page를 «일»에도 넣는다
+  expect(app.shows("text:[x] 일")).toBe(true);
+  expect(app.shows("text:[x] 일 / 회의")).toBe(true);
+  await press(app, "escape");
+  expect(side(app)).toEqual(["시작", "▾ 일", "  ▾ 회의", "    12월", "  12월"]);
+  await press(app, "mod+0", "up", "left"); // «회의»에서 접는다
+  await press(app, "mod+0");
+  expect(side(app)).toEqual(["시작", "▾ 일", "  ▸ 회의", "  12월"]);
+});
+
+test("Folder를 지워도 Page는 남아 루트에 보인다", async () => {
+  const { app } = await openWith("- 가");
+  await make(app, "folder", "일");
+  await make(app, "page", "메모");
+  expect(side(app)).toEqual(["시작", "▾ 일", "  메모"]);
+  await press(app, "mod+0", "up", "mod+backspace");
+  expect(side(app)).toEqual(["시작", "메모"]);
+});
+
+test("Folder마다 직접 정한 순서와 이름순을 고른다", async () => {
+  const { app } = await openWith("- 가");
+  await make(app, "page", "나");
+  await make(app, "page", "가");
+  await press(app, "mod+0", "alt+shift+up");
+  expect(side(app)).toEqual(["시작", "가", "나"]);
+  await press(app, "mod+alt+s");
+  expect(side(app)).toEqual(["가", "나", "시작"]);
+  await press(app, "alt+shift+down");
+  expect(app.shows("text:/순서를 바꿀 수 없다/")).toBe(true);
+  await press(app, "mod+alt+s", "alt+shift+up");
+  expect(side(app)).toEqual(["가", "시작", "나"]);
+});
+
+test("Section으로 나눠 묶고, 새 항목은 커서가 있는 Section에 들어간다", async () => {
+  const { app } = await openWith("- 가");
+  await press(app, "mod+0");
+  await make(app, "section", "진행");
+  await make(app, "page", "나");
+  await make(app, "folder", "일");
+  expect(side(app)).toEqual(["시작", "── 진행", "나", "▾ 일"]);
+  await press(app, "mod+0", "up", "up", "up"); // Section 밖
+  await make(app, "page", "다");
+  expect(side(app)).toEqual(["시작", "다", "── 진행", "나", "▾ 일"]);
+  await press(app, "mod+0", "alt+shift+down");
+  expect(side(app)).toEqual(["시작", "── 진행", "다", "나", "▾ 일"]);
+  await press(app, "up", "mod+backspace");
+  expect(side(app)).toEqual(["시작", "다", "나", "▾ 일"]);
+});
+
+test("같은 Page가 Folder마다 다른 Section에 있다", async () => {
+  const { app } = await openWith("- 가");
+  await make(app, "folder", "일");
+  await make(app, "section", "보관");
+  await make(app, "page", "메모");
+  await press(app, "mod+0", "up", "up", "left"); // «일»을 접으면 새 Folder는 루트에 생긴다
+  await make(app, "folder", "글");
+  await press(app, "escape", "mod+shift+m");
+  await choose(app, "folders", "글");
+  await press(app, "escape", "mod+0", "up", "right");
+  expect(side(app)).toEqual(["시작", "▾ 일", "  ── 보관", "  메모", "▾ 글", "  메모"]);
+});
+
 test("앱을 다시 열면 마지막 Vault와 Page, 내용이 그대로 열린다", async () => {
   const path = newVault();
   const app = await openVault(path);

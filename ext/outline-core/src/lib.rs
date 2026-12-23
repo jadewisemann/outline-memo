@@ -4,6 +4,7 @@ mod command;
 mod outline;
 mod settings;
 mod syntax;
+mod tree;
 mod vault;
 
 use std::{collections::VecDeque, path::PathBuf};
@@ -26,11 +27,41 @@ pub struct OpenPage {
     pub text: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PropEnum)]
+pub enum RowKind {
+    Page,
+    Folder,
+    Section,
+}
+
 /// 사이드바의 한 줄.
 #[derive(Debug, Clone, JsObject)]
 pub struct SidebarRow {
+    /// 이 자리의 ID. 같은 Page도 Folder마다 다르다.
+    pub key: String,
+    pub kind: RowKind,
+    /// Page, Folder, Section의 ID.
     pub id: String,
     pub name: String,
+    pub depth: u32,
+    /// 이 줄이 들어 있는 자리.
+    pub place: Place,
+    /// 펼친 Folder인지.
+    pub open: bool,
+}
+
+/// 새 항목이 들어갈 자리.
+#[derive(Debug, Clone, JsObject)]
+pub struct Place {
+    pub folder: String,
+    pub section: Option<String>,
+}
+
+#[derive(Debug, Clone, JsObject)]
+pub struct FolderPath {
+    pub id: String,
+    /// 루트에서부터의 Folder 이름.
+    pub path: Vec<String>,
 }
 
 /// Block 구조를 바꾸는 명령.
@@ -185,7 +216,7 @@ impl Vault {
             Some(page) => page,
             None => match self.vault.first_page().map_err(message)? {
                 Some(page) => page,
-                None => self.vault.create_page("시작").map_err(message)?,
+                None => self.vault.create_page("시작", &tree::Place::root()).map_err(message)?,
             },
         };
         let mut outline = self.vault.load(&page.id).map_err(message)?;
@@ -201,9 +232,71 @@ impl Vault {
     }
 
     /// 사이드바에 보이는 줄.
-    pub fn rows(&self) -> Result<Vec<SidebarRow>, String> {
-        let pages = self.vault.pages().map_err(message)?;
-        Ok(pages.into_iter().map(|p| SidebarRow { id: p.id, name: p.name }).collect())
+    pub fn rows(&mut self) -> Result<Vec<SidebarRow>, String> {
+        Ok(self.tree(tree::rows)?.into_iter().map(Into::into).collect())
+    }
+
+    /// 루트를 뺀 모든 Folder.
+    pub fn folders(&mut self) -> Result<Vec<FolderPath>, String> {
+        let folders = self.tree(tree::folders)?;
+        Ok(folders.into_iter().map(|(id, path)| FolderPath { id, path }).collect())
+    }
+
+    /// Page가 든 Folder들의 ID.
+    pub fn folders_of(&mut self, page: String) -> Result<Vec<String>, String> {
+        self.tree(|db| tree::folders_of(db, &page))
+    }
+
+    /// Page를 Folder에 넣거나 뺀다. 어느 Folder에도 없으면 루트에 보인다.
+    pub fn set_in_folder(&mut self, page: String, folder: String, on: bool) -> Result<(), String> {
+        self.tree(|db| match on {
+            true => tree::add_page(db, &page, &tree::Place { folder, section: None }),
+            false => tree::remove_page(db, &page, &folder),
+        })
+    }
+
+    /// Folder를 만들고 그 ID를 돌려준다.
+    pub fn create_folder(&mut self, name: String, place: Place) -> Result<String, String> {
+        self.tree(|db| tree::create_folder(db, &name, &place.into()))
+    }
+
+    /// Folder 안에 Section을 만들고 그 ID를 돌려준다.
+    pub fn create_section(&mut self, name: String, folder: String) -> Result<String, String> {
+        self.tree(|db| tree::create_section(db, &name, &folder))
+    }
+
+    /// Folder를 다른 Folder 안으로 옮긴다.
+    pub fn move_folder(&mut self, id: String, parent: String) -> Result<(), String> {
+        self.tree(|db| tree::move_folder(db, &id, &parent))
+    }
+
+    /// Folder나 Section을 지운다. 안에 있던 것은 지우지 않고 밖으로 꺼낸다.
+    pub fn delete_group(&mut self, kind: RowKind, id: String) -> Result<(), String> {
+        self.tree(|db| match kind {
+            RowKind::Folder => tree::delete_folder(db, &id),
+            RowKind::Section => tree::delete_section(db, &id),
+            RowKind::Page => Ok(()),
+        })
+    }
+
+    /// 사이드바의 줄을 한 칸 옮긴다.
+    pub fn shift(&mut self, key: String, down: bool) -> Result<(), String> {
+        self.tree(|db| tree::shift(db, &key, down))
+    }
+
+    /// Folder를 펼치거나 접는다.
+    pub fn set_open(&mut self, folder: String, open: bool) -> Result<(), String> {
+        self.tree(|db| tree::open(db, &folder, open))
+    }
+
+    /// Folder를 이름순으로 정렬하는지.
+    pub fn sorted_by_name(&mut self, folder: String) -> Result<bool, String> {
+        self.tree(|db| tree::by_name(db, &folder))
+    }
+
+    /// Folder를 이름순으로 정렬하거나, 직접 정한 순서로 되돌린다.
+    pub fn sort_by_name(&mut self, folder: String, on: bool) -> Result<(), String> {
+        self.tree(|db| tree::sort_by_name(db, &folder, on))
     }
 
     /// Page의 지금 이름.
@@ -211,14 +304,18 @@ impl Vault {
         Ok(self.vault.page(&id).map_err(message)?.map(|p| p.name).unwrap_or_default())
     }
 
-    /// `name`이라는 Page를 만들고 그 ID를 돌려준다. 이미 있으면 그 Page의 ID다.
-    pub fn create_page(&self, name: String) -> Result<String, String> {
-        Ok(self.vault.create_page(&name).map_err(message)?.id)
+    /// `name`이라는 Page를 `place`에 만들고 그 ID를 돌려준다. 이미 있으면 그 Page의 ID다.
+    pub fn create_page(&mut self, name: String, place: Option<Place>) -> Result<String, String> {
+        let place = place.map_or_else(tree::Place::root, Into::into);
+        Ok(self.vault.create_page(&name, &place).map_err(message)?.id)
     }
 
-    /// Page의 이름을 바꾼다. 다른 Page가 쓰는 이름이면 바꾸지 않고 이유를 알린다.
-    pub fn rename_page(&self, id: String, name: String) -> Result<(), String> {
-        self.vault.rename_page(&id, &name).map_err(message)
+    /// 이름을 바꾼다. 다른 Page가 쓰는 이름이면 바꾸지 않고 이유를 알린다.
+    pub fn rename(&mut self, kind: RowKind, id: String, name: String) -> Result<(), String> {
+        match kind {
+            RowKind::Page => self.vault.rename_page(&id, &name).map_err(message),
+            _ => self.tree(|db| tree::rename(db, kind.into(), &id, &name)),
+        }
     }
 
     /// `selections`에서 `command`를 실행하고 저장한다. 할 일이 없으면 `null`.
@@ -387,6 +484,13 @@ impl Vault {
 }
 
 impl Vault {
+    fn tree<T, E: From<rusqlite::Error> + std::fmt::Display>(
+        &mut self,
+        action: impl FnOnce(&rusqlite::Connection) -> Result<T, E>,
+    ) -> Result<T, String> {
+        self.vault.tree(action).map_err(message)
+    }
+
     fn apply(&mut self, change: command::Change) -> Result<Change, String> {
         let text = command::apply(&self.text, &change.edits);
         let moved = |old: usize| change.order.as_ref()?.iter().position(|o| *o == Some(old));
@@ -513,6 +617,46 @@ impl From<BlockCommand> for command::Command {
             BlockCommand::MoveDown => Self::MoveDown,
             BlockCommand::Delete => Self::Delete,
             BlockCommand::Join => Self::Join,
+        }
+    }
+}
+
+impl From<tree::Kind> for RowKind {
+    fn from(kind: tree::Kind) -> Self {
+        match kind {
+            tree::Kind::Page => Self::Page,
+            tree::Kind::Folder => Self::Folder,
+            tree::Kind::Section => Self::Section,
+        }
+    }
+}
+
+impl From<RowKind> for tree::Kind {
+    fn from(kind: RowKind) -> Self {
+        match kind {
+            RowKind::Page => Self::Page,
+            RowKind::Folder => Self::Folder,
+            RowKind::Section => Self::Section,
+        }
+    }
+}
+
+impl From<Place> for tree::Place {
+    fn from(place: Place) -> Self {
+        Self { folder: place.folder, section: place.section }
+    }
+}
+
+impl From<tree::Row> for SidebarRow {
+    fn from(row: tree::Row) -> Self {
+        Self {
+            key: row.key,
+            kind: row.kind.into(),
+            id: row.id,
+            name: row.name,
+            depth: row.depth as u32,
+            place: Place { folder: row.folder, section: row.section },
+            open: row.open,
         }
     }
 }

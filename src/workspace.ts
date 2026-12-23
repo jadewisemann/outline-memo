@@ -1,6 +1,6 @@
 import { signal, Storage } from "nsh";
 import { type OpenPage, Vault } from "outline-core";
-import { notice } from "./ui";
+import { notice, returnFocusTo } from "./ui";
 
 // 마지막으로 보던 Vault와 Page. 메모와 섞이지 않게 Vault 밖에 둔다.
 const LAST_VAULT = "lastVault";
@@ -17,6 +17,8 @@ export interface Workspace {
 
 /** 지금 열린 Vault와 Page. 한 번에 하나만 열린다. */
 export const workspace = signal<Workspace | null>(null);
+/** 사이드바에서 커서가 있는 줄의 key. `null`이면 지금 Page의 줄이다. */
+export const sidebarAt = signal<string | null>(null);
 /** Page와 Folder의 이름이나 자리가 바뀔 때마다 는다. */
 export const revision = signal(0);
 export const changed = () => revision.update((n) => n + 1);
@@ -24,6 +26,9 @@ export const changed = () => revision.update((n) => n + 1);
 const vaultName = (path: string) => path.replace(/^.*\/|\.db$/g, "");
 
 function show(next: Workspace) {
+  // 새 편집기가 스스로 포커스를 가져간다. 앞서 보던 화면으로 되돌리면 그것을 빼앗는다.
+  returnFocusTo(() => {});
+  sidebarAt.set(null);
   workspace.set(next);
   changed();
   void Storage.setItem(LAST_VAULT, next.path);
