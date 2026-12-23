@@ -238,8 +238,12 @@ impl Vault {
     pub fn together<T>(&mut self, action: impl FnOnce(&mut Self) -> Outcome<T>) -> Outcome<T> {
         self.db.execute_batch("BEGIN IMMEDIATE")?;
         let done = action(self);
-        self.db.execute_batch(if done.is_ok() { "COMMIT" } else { "ROLLBACK" })?;
-        done
+        let kept = done.and_then(|done| Ok(self.db.execute_batch("COMMIT").map(|()| done)?));
+        // 커밋하지 못한 채로 두면 그 뒤의 저장이 모두 앱을 닫을 때 사라진다.
+        if !self.db.is_autocommit() {
+            self.db.execute_batch("ROLLBACK")?;
+        }
+        kept
     }
 
     /// Folder 트리를 한꺼번에 읽거나 고친다. 실패하면 아무것도 바뀌지 않는다.
@@ -619,6 +623,28 @@ mod tests {
         assert_eq!(vault.trashed().unwrap(), [Trashed { page: old.clone(), deleted_at: 1000 }]);
         vault.restore(&old.id).unwrap();
         assert_eq!(shown(&mut vault), ["일/", " 메모 (2)", "메모"]);
+    }
+
+    #[test]
+    fn a_failed_commit_is_rolled_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("v.db");
+        let mut vault = Vault::open(&path).unwrap();
+        vault.db.pragma_update(None, "journal_mode", "DELETE").unwrap();
+        vault.db.busy_timeout(std::time::Duration::from_millis(10)).unwrap();
+        let reader = Connection::open(&path).unwrap();
+        reader.execute_batch("BEGIN; SELECT count(*) FROM page").unwrap();
+        let mut read = reader.prepare("SELECT id FROM folder").unwrap();
+        let mut rows = read.query([]).unwrap();
+        rows.next().unwrap();
+        assert!(vault.together(|vault| vault.create_page("가", &Place::root())).is_err());
+        drop(rows);
+        drop(read);
+        reader.execute_batch("COMMIT").unwrap();
+        vault.create_page("나", &Place::root()).unwrap();
+        drop(vault);
+        let names: Vec<_> = Vault::open(&path).unwrap().pages().unwrap().into_iter().map(|p| p.name).collect();
+        assert_eq!(names, ["나"]);
     }
 
     #[test]

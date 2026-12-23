@@ -5,6 +5,8 @@ import { keyOf } from "./settings";
 
 /** 편집기 명령이 쓰는, 지금 열린 Page. */
 export interface PageContext {
+  /** 이 Page가 아직 열려 있는지. 무언가를 기다린 다음에는 확인하고 쓴다. */
+  live(): boolean;
   readonly editor: EditorRef;
   readonly vault: Vault;
   selections(): EditorSelection[];

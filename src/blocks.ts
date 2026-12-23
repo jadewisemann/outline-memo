@@ -41,8 +41,10 @@ export const blockCommands: PageCommand[] = [
     id: "block.paste",
     title: "붙이기",
     key: "mod+v",
-    async run({ vault, editor, selections, apply }) {
-      const change = vault.paste(await Clipboard.readText(), selections());
+    async run({ vault, editor, selections, apply, live }) {
+      const text = await Clipboard.readText();
+      if (!live()) return;
+      const change = vault.paste(text, selections());
       if (change) apply(change);
       else editor.run("paste");
     },

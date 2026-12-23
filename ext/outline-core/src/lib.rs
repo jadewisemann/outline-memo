@@ -368,6 +368,11 @@ impl Vault {
         self.vault.purge(now as i64).map_err(message)
     }
 
+    /// 지금 열린 Page의 텍스트.
+    pub fn text(&self) -> String {
+        self.text.clone()
+    }
+
     /// 지금 열린 Page의 ID. 아직 만들지 않았으면 `null`.
     pub fn page_id(&self) -> Option<String> {
         self.page.as_ref()?.id.clone()
@@ -794,6 +799,8 @@ impl Vault {
             Some(id) => id,
             None if page.outline.blocks().iter().all(|b| b.text.is_empty()) => return Ok(()),
             None => {
+                // 띄워 둔 사이에 같은 이름의 Page가 생겼으면, 그 내용을 덮어쓰지 않게 따로 만든다.
+                page.name = self.vault.free_name(&page.name).map_err(message)?;
                 let created = self.vault.create_page(&page.name, &tree::Place::root()).map_err(message)?;
                 page.id.insert(created.id)
             }

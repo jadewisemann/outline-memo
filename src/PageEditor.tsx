@@ -17,6 +17,9 @@ const MARGIN = 100;
 /** Page 하나를 편집기 하나로 보여 준다(ADR 0002). */
 export function PageEditor(props: { vault: Vault; page: OpenPage }) {
   let editor!: EditorRef;
+  const opened = props.page;
+  /** 기다리는 사이에 다른 Page를 열지 않았는지. 열었으면 Core는 이미 그 Page를 다룬다. */
+  const live = () => workspace()?.page === opened;
   let selections: EditorSelection[] = [{ anchor: props.page.caret, head: props.page.caret }];
   // 결과를 기다리는 실행 취소와 다시 실행의 수.
   let history = 0;
@@ -76,15 +79,20 @@ export function PageEditor(props: { vault: Vault; page: OpenPage }) {
   // 다시 접힌 것과 구별하려고, 알림에 담긴 값 대신 지금 값을 읽는다.
   const refolded = async () => {
     const text = await editor.value();
-    props.vault.refolded(text, await editor.folds());
+    const folds = await editor.folds();
+    if (live()) props.vault.refolded(text, folds);
   };
   const travel = async (command: "undo" | "redo") => {
     history++;
     editor.run(command);
-    props.vault.sync(await editor.value());
+    const text = await editor.value();
+    if (!live()) return;
+    props.vault.sync(text);
     refold();
     changed();
-    selections = await editor.selections();
+    const next = await editor.selections();
+    if (!live()) return;
+    selections = next;
     history--;
     look();
   };
@@ -130,6 +138,7 @@ export function PageEditor(props: { vault: Vault; page: OpenPage }) {
       return editor;
     },
     vault: props.vault,
+    live,
     selections: () => selections,
     apply: (change) => change && apply(change),
     block: (command) => page.apply(props.vault.run(command, selections)),
@@ -151,6 +160,7 @@ export function PageEditor(props: { vault: Vault; page: OpenPage }) {
   });
 
   const save = (text: string) => {
+    if (!live()) return;
     const change = props.vault.edit(text, history > 0);
     if (change) return apply(change);
     refold();
@@ -170,7 +180,7 @@ export function PageEditor(props: { vault: Vault; page: OpenPage }) {
       testID="page"
       class="flex-1"
       accessibilityLabel={props.page.name}
-      defaultValue={props.page.text}
+      defaultValue={props.vault.text()}
       autoFocus={workspace()?.focus}
       autoIndent={false}
       autoClose={false}

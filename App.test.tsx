@@ -844,6 +844,27 @@ test("Block 참조를 켜면 다른 Page의 Block을 끼워 보여 주고, 잘�
   expect(app.count("text:새 원본")).toBe(0);
 });
 
+test("없는 Page를 띄워 둔 사이에 같은 이름의 Page가 생겨도 덮어쓰지 않는다", async () => {
+  const { app, path } = await openWith("- [[메모]]");
+  await make(app, "page", "메모");
+  await app.type("id:page", "옛글");
+  await press(app, "mod+0", "mod+backspace", "mod+0", "mod+o", "mod+alt+backspace", "enter", "escape");
+  await app.type("id:page", "새글");
+  expect(new Vault(path).openNamed("메모").text).toBe("- 옛글");
+  expect(new Vault(path).openNamed("메모 (2)").text).toBe("- 새글");
+});
+
+test("Document View를 끄고 켜도 그사이에 쓴 글이 남는다", async () => {
+  const { app, path } = await openWith("- 나");
+  await press(app, "mod+shift+d");
+  await configure(app, path, ["plugins", "document_view"], false);
+  await app.type("id:page", "가");
+  await configure(app, path, ["plugins", "document_view"], true);
+  await configure(app, path, ["plugins", "document_view"], false);
+  await app.type("id:page", "다");
+  expect([...saved(path)].sort().join("")).toBe([..."- 가나다"].sort().join(""));
+});
+
 test("앱을 다시 열면 마지막 Vault와 Page, 내용이 그대로 열린다", async () => {
   const path = newVault();
   const app = await openVault(path);
