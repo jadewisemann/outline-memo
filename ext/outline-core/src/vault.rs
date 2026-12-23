@@ -560,15 +560,19 @@ mod tests {
         let db = Connection::open(&path).unwrap();
         db.execute_batch(MIGRATIONS[0]).unwrap();
         db.execute_batch(
-            "INSERT INTO page (id, name) VALUES ('p', '메모');
-             INSERT INTO block (id, page_id, position, text) VALUES ('b', 'p', 0, '있던 글');
+            "INSERT INTO page (id, name) VALUES ('p', '메모'), ('q', '일기');
+             INSERT INTO block (id, page_id, position, text) VALUES ('b', 'p', 0, '있던 글'), ('c', 'q', 0, '[[메모]]를 본다');
              PRAGMA user_version = 1;",
         )
         .unwrap();
         drop(db);
         for _ in 0..2 {
-            let vault = Vault::open(&path).unwrap();
+            let mut vault = Vault::open(&path).unwrap();
             assert_eq!(vault.load("p").unwrap().to_text(), "- 있던 글");
+            assert_eq!(shown(&mut vault), ["메모", "일기"]);
+            assert_eq!(vault.backlinks("메모").unwrap()[0].block, "c");
+            assert_eq!(vault.search("있던 글").unwrap()[0].block, "b");
+            assert_eq!(vault.search("[[메모").unwrap()[0].block, "c");
         }
     }
 
