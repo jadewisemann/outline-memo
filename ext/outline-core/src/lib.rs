@@ -291,6 +291,17 @@ impl Vault {
         Ok(pages.into_iter().map(|p| PageName { id: p.id, name: p.name }).collect())
     }
 
+    /// 띄어 쓴 말이 모두 든 Block. 글은 찾은 말이 있는 줄만 돌려준다.
+    pub fn search(&self, query: String) -> Result<Vec<Found>, String> {
+        let word = query.split_whitespace().next().unwrap_or_default().to_lowercase();
+        let line = |text: &str| {
+            let found = text.lines().find(|line| line.to_lowercase().contains(&word));
+            found.or_else(|| text.lines().next()).unwrap_or_default().to_owned()
+        };
+        let found = self.vault.search(&query).map_err(message)?;
+        Ok(found.into_iter().map(|f| Found { text: line(&f.text), ..f.into() }).collect())
+    }
+
     /// 지금 Page를 가리키는 Block.
     pub fn backlinks(&self) -> Result<Vec<Found>, String> {
         let found = self.vault.backlinks(&self.page_name()).map_err(message)?;

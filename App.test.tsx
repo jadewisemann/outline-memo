@@ -673,6 +673,22 @@ test("빠른 전환 창에서 Vault를 만들고 오간다", async () => {
   expect(saved(path.replace(".db", "-회사.db"))).toBe("- 일");
 });
 
+test("Vault 전체에서 글자를 찾아 그 Block으로 간다", async () => {
+  const { app, path } = await openWith("- 하나\n- 새 메모장을 샀다");
+  await make(app, "page", "딴 곳");
+  await press(app, "mod+shift+f");
+  await choose(app, "switcher", "메모");
+  await app.type("id:page", "!");
+  expect(lines(app)).toEqual(["- 하나", "- !새 메모장을 샀다"]);
+  await press(app, "mod+k");
+  await app.type("id:switcher-query", "/!새");
+  expect(app.shows("text:!새 메모장을 샀다")).toBe(true);
+  await press(app, "escape");
+  await configure(app, path, ["plugins", "search"], false);
+  await press(app, "mod+shift+f");
+  expect(app.count("id:switcher")).toBe(0);
+});
+
 test("앱을 다시 열면 마지막 Vault와 Page, 내용이 그대로 열린다", async () => {
   const path = newVault();
   const app = await openVault(path);

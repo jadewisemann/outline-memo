@@ -6,7 +6,7 @@ use std::{
     path::Path,
 };
 
-use rusqlite::{Connection, OptionalExtension, Result, functions::FunctionFlags, params};
+use rusqlite::{Connection, OptionalExtension, Result, functions::FunctionFlags, params, params_from_iter};
 
 use crate::{
     outline::{Block, Outline, new_id},
@@ -85,7 +85,24 @@ ALTER TABLE page ADD COLUMN deleted_at INTEGER;
 DROP INDEX page_key;
 CREATE UNIQUE INDEX page_key ON page (key) WHERE deleted_at IS NULL;
 ",
+    "
+CREATE VIRTUAL TABLE block_search USING fts5 (text, content = 'block', tokenize = 'trigram');
+INSERT INTO block_search (block_search) VALUES ('rebuild');
+CREATE TRIGGER block_search_insert AFTER INSERT ON block BEGIN
+    INSERT INTO block_search (rowid, text) VALUES (new.rowid, new.text);
+END;
+CREATE TRIGGER block_search_delete AFTER DELETE ON block BEGIN
+    INSERT INTO block_search (block_search, rowid, text) VALUES ('delete', old.rowid, old.text);
+END;
+CREATE TRIGGER block_search_update AFTER UPDATE OF text ON block WHEN old.text <> new.text BEGIN
+    INSERT INTO block_search (block_search, rowid, text) VALUES ('delete', old.rowid, old.text);
+    INSERT INTO block_search (rowid, text) VALUES (new.rowid, new.text);
+END;
+",
 ];
+
+/// 검색 결과로 보여 줄 Block의 최대 수.
+const SEARCH_LIMIT: u32 = 200;
 
 /// 지운 Page를 휴지통에 두는 시간(밀리초).
 pub const TRASH_MS: i64 = 30 * 24 * 60 * 60 * 1000;
@@ -279,6 +296,36 @@ impl Vault {
             db.execute(&format!("DELETE FROM page WHERE id IN ({old})"), [now - TRASH_MS])?;
             Ok(())
         })
+    }
+
+    /// 띄어 쓴 말이 모두 든 Block. 나중에 만든 것부터.
+    pub fn search(&self, query: &str) -> Result<Vec<Found>> {
+        // 색인은 세 글자부터 찾을 수 있다. 한국어에서 흔한 짧은 말은 그대로 훑는다.
+        let (long, short): (Vec<&str>, Vec<&str>) =
+            query.split_whitespace().partition(|word| word.chars().count() >= 3);
+        if long.is_empty() && short.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut wanted = Vec::new();
+        let mut values: Vec<String> = Vec::new();
+        if !long.is_empty() {
+            let phrases: Vec<String> = long.iter().map(|w| format!("\"{}\"", w.replace('"', "\"\""))).collect();
+            values.push(phrases.join(" AND "));
+            wanted.push("block.rowid IN (SELECT rowid FROM block_search WHERE block_search MATCH ?)");
+        }
+        for word in short {
+            let word = word.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_");
+            values.push(format!("%{word}%"));
+            wanted.push("block.text LIKE ? ESCAPE '\\'");
+        }
+        let sql = format!(
+            "SELECT page.id, page.name, block.id, block.text
+             FROM block JOIN page ON page.id = block.page_id
+             WHERE page.deleted_at IS NULL AND {}
+             ORDER BY block.id DESC LIMIT {SEARCH_LIMIT}",
+            wanted.join(" AND "),
+        );
+        self.db.prepare_cached(&sql)?.query_map(params_from_iter(values), found)?.collect()
     }
 
     pub fn pages(&self) -> Result<Vec<Page>> {
@@ -516,6 +563,34 @@ mod tests {
         assert_eq!(vault.trashed().unwrap(), [Trashed { page: old.clone(), deleted_at: 1000 }]);
         vault.restore(&old.id).unwrap();
         assert_eq!(shown(&mut vault), ["일/", " 메모 (2)", "메모"]);
+    }
+
+    #[test]
+    fn search_follows_edits() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut vault = Vault::open(&dir.path().join("v.db")).unwrap();
+        let page = vault.create_page("메모", &Place::root()).unwrap();
+        let mut outline = Outline::default();
+        outline.update("- 새 메모장을 샀다\n- 100% _확실_한 Rust 이야기", &mut Removed::default());
+        vault.save(&page.id, &outline).unwrap();
+        let texts = |vault: &Vault, query: &str| -> Vec<String> {
+            vault.search(query).unwrap().into_iter().map(|f| f.text).collect()
+        };
+        for query in ["메모", "메모장", "메모장을", "장을 새", "샀다"] {
+            assert_eq!(texts(&vault, query), ["새 메모장을 샀다"], "{query}");
+        }
+        for query in ["RUST", "0%", "_확", "rust 이야기", "확실_한"] {
+            assert_eq!(texts(&vault, query).len(), 1, "{query}");
+        }
+        for query in ["", "  ", "메모지", "\"", "%%", "메모 rust"] {
+            assert_eq!(texts(&vault, query), [""; 0], "{query}");
+        }
+        outline.update("- 새 공책을 샀다", &mut Removed::default());
+        vault.save(&page.id, &outline).unwrap();
+        assert_eq!(texts(&vault, "메모장"), [""; 0]);
+        assert_eq!(texts(&vault, "공책을").len(), 1);
+        vault.trash(&page.id, 0).unwrap();
+        assert_eq!(texts(&vault, "공책을"), [""; 0]);
     }
 
     #[test]

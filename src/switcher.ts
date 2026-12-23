@@ -53,14 +53,16 @@ function newChoices(query: string): Choice[] {
   ];
 }
 
-/** 이름으로 Page와 Vault를 찾아 연다. `>`로 시작하면 명령을 찾는다. */
+/** 이름으로 Page와 Vault를 찾아 연다. `>`로 시작하면 명령을, Plugin이 정한 글자면 그것을 찾는다. */
 export const openSwitcher = (query = "") =>
   openPalette({
     id: "switcher",
-    placeholder: "Page나 Vault 이름   >명령",
+    placeholder: ["Page나 Vault 이름", ">명령", ...active().flatMap(({ finder }) => (finder ? `${finder.prefix}${finder.title}` : []))].join("   "),
     query,
     choices(text) {
       if (text.startsWith(">")) return matching(commandChoices(), text.slice(1));
+      const finder = active().find(({ finder }) => finder && text.startsWith(finder.prefix))?.finder;
+      if (finder) return finder.find(text.slice(finder.prefix.length));
       return [...pageChoices(text), ...vaultChoices(text), ...newChoices(text)];
     },
   });
