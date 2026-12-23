@@ -689,6 +689,36 @@ test("Vault 전체에서 글자를 찾아 그 Block으로 간다", async () => {
   expect(app.count("id:switcher")).toBe(0);
 });
 
+test("체크박스를 붙이고 완료 상태를 바꾼다", async () => {
+  const { app, path } = await openWith("- 하나\n- 둘");
+  await press(app, "mod+enter");
+  expect(lines(app)).toEqual(["- 하나", "- [ ] 둘"]);
+  await press(app, "mod+enter");
+  expect(lines(app)).toEqual(["- 하나", "- [x] 둘"]);
+  expect(app.spanStyle("text:둘").lineThrough).toBe(true);
+  await press(app, "mod+z");
+  expect(saved(path)).toBe("- 하나\n- [ ] 둘");
+  await configure(app, path, ["plugins", "task"], false);
+  await press(app, "mod+enter");
+  expect(lines(app)).toEqual(["- 하나", "- [ ] 둘"]);
+});
+
+test("코드 블록을 언어에 맞게 칠하고 Marker를 남긴다", async () => {
+  const { app, path } = await openWith("- ```ts\n  const a = 1;\n  ```");
+  expect(lines(app)).toEqual(["- ```ts", "  const a = 1;", "  ```"]);
+  const plain = app.spanStyle("text:a =").color;
+  expect(app.spanStyle("text:const").color === plain).toBe(false);
+  await configure(app, path, ["plugins", "code_block"], false);
+  expect(app.spanStyle("text:const").color).toEqual(app.spanStyle("text:a =").color);
+});
+
+test("일반 링크를 키로 연다", async () => {
+  const { app } = await openWith("- [글](example.com/a)\n- https://example.com/b");
+  await press(app, "mod+o", "up", "mod+o");
+  expect(app.openedUrls()).toEqual(["https://example.com/b", "https://example.com/a"]);
+  expect(lines(app)[0]).toBe("- [글](example.com/a)");
+});
+
 test("앱을 다시 열면 마지막 Vault와 Page, 내용이 그대로 열린다", async () => {
   const path = newVault();
   const app = await openVault(path);

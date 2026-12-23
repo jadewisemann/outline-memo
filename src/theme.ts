@@ -34,6 +34,11 @@ const TUI: Theme = {
     "heading-4": "#c792ea",
     "heading-5": "#56b6c2",
     "heading-6": "#e08a92",
+    "code-string": "#98c379",
+    "code-constant": "#d19a66",
+    "code-keyword": "#c792ea",
+    "code-function": "#8ab4f8",
+    "code-type": "#e5b567",
   },
   fontFamily: "Menlo",
   fontSize: 14,
@@ -74,6 +79,11 @@ const COLOR_TITLES: Record<string, string> = {
   destructive: "문제",
   strong: "굵은 글자",
   code: "코드",
+  "code-string": "코드 문자열",
+  "code-constant": "코드 상수",
+  "code-keyword": "코드 예약어",
+  "code-function": "코드 함수",
+  "code-type": "코드 타입",
 };
 
 /** Theme에서 바꿀 수 있는 모든 것. */
@@ -155,6 +165,9 @@ const SHAPE: Partial<Record<SpanKind, string>> = {
   italic: "italic",
   strike: "line-through",
   pageLink: "underline",
+  link: "underline",
+  done: "line-through",
+  tokenComment: "italic",
 };
 
 /** 서식마다의 색 이름. 색이 겹치면 안쪽 서식의 색을 쓴다. */
@@ -164,6 +177,16 @@ const COLOR: Partial<Record<SpanKind, string>> = {
   strike: "muted-foreground",
   code: "code",
   pageLink: "primary",
+  link: "primary",
+  checkbox: "primary",
+  done: "muted-foreground",
+  codeBlock: "foreground",
+  tokenComment: "muted-foreground",
+  tokenString: "code-string",
+  tokenConstant: "code-constant",
+  tokenKeyword: "code-keyword",
+  tokenFunction: "code-function",
+  tokenType: "code-type",
 };
 
 /** 서식을 화면의 모양으로 바꾼다. 글자는 그대로 두고 색과 굵기, 크기만 바꾼다. */

@@ -1,10 +1,11 @@
 //! 편집기 텍스트에서 서식이 있는 자리를 찾는다. 기호를 지우거나 바꾸지 않고, 어디가
 //! 무엇인지만 알려 준다. 열은 편집기와 같이 UTF-16 단위다.
 
-use std::ops::Range;
+use std::{ops::Range, rc::Rc};
 
 use crate::{
     command::Position,
+    highlight::{self, Token, highlight},
     outline::{BULLET, INDENT, bullet, indent_of, parse},
 };
 
@@ -13,6 +14,9 @@ use crate::{
 pub enum Syntax {
     Markdown,
     PageLink,
+    Task,
+    CodeBlock,
+    Link,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -26,6 +30,14 @@ pub enum Kind {
     Strike,
     Code,
     PageLink,
+    Link,
+    /// 할 일의 체크박스.
+    Checkbox,
+    /// 끝낸 할 일의 글.
+    Done,
+    /// 코드 블록 안의 글.
+    CodeBlock,
+    Token(Token),
 }
 
 /// 줄 하나 안의 자리.
@@ -41,20 +53,45 @@ fn spans(text: &str, on: &[Syntax], shown: &Range<usize>) -> Vec<Span> {
     let lines: Vec<&str> = text.split('\n').collect();
     let mut out = Vec::new();
     for block in parse(text) {
-        let mut fence = false;
+        let start = |line: usize| {
+            let text = lines[line];
+            match bullet(text) {
+                Some(_) if line == block.first => (indent_of(text) + BULLET.len()).min(text.len()),
+                _ => indent_of(text).min((block.depth + 1) * INDENT),
+            }
+        };
+        // 열린 코드 블록이 시작한 줄과, 그 안에서 색을 입힐 자리.
+        let mut fence: Option<(usize, Rc<highlight::Lines>)> = None;
         for (line, text) in lines.iter().enumerate().take(block.last + 1).skip(block.first) {
             let first = line == block.first;
-            let from = match bullet(text) {
-                Some(_) if first => (indent_of(text) + BULLET.len()).min(text.len()),
-                _ => indent_of(text).min((block.depth + 1) * INDENT),
-            };
+            let from = start(line);
             let mut scan = Line { text, line, on, out: &mut out };
             if from > 0 && first && scan.has(Syntax::Markdown) {
                 scan.put(Kind::Marker, from - BULLET.len().min(from), from);
             }
-            if text[from..].starts_with("```") {
-                fence = !fence;
-            } else if !fence {
+            let coded = scan.has(Syntax::CodeBlock) && shown.contains(&line);
+            if let Some(language) = text[from..].strip_prefix("```") {
+                fence = match fence {
+                    Some(_) => None,
+                    None if scan.has(Syntax::CodeBlock) && line <= shown.end && shown.start <= block.last => {
+                        let body = (line + 1..=block.last).map(|line| &lines[line][start(line)..]);
+                        let body: Vec<&str> = body.take_while(|text| !text.starts_with("```")).collect();
+                        Some((line, highlight(language.trim(), &body)))
+                    }
+                    None => Some((line, Rc::default())),
+                };
+                if coded {
+                    scan.put(Kind::Marker, from, text.len());
+                }
+            } else if let Some((opened, tokens)) = &fence {
+                if coded {
+                    scan.put(Kind::CodeBlock, from, text.len());
+                    for (range, token) in tokens.get(line - opened - 1).into_iter().flatten() {
+                        scan.put(Kind::Token(*token), from + range.start, from + range.end);
+                    }
+                }
+            } else {
+                let from = if first { scan.task(from) } else { from };
                 let from = if first { scan.heading(from) } else { from };
                 if shown.contains(&line) {
                     scan.inline(from, text.len());
@@ -120,6 +157,17 @@ impl Line<'_> {
         self.out.push(Span { kind, start, end });
     }
 
+    /// `from`이 체크박스면 표시하고, 글이 시작하는 자리를 돌려준다.
+    fn task(&mut self, from: usize) -> usize {
+        let Some(done) = task(&self.text[from..]).filter(|_| self.has(Syntax::Task)) else { return from };
+        let to = from + TASK;
+        self.put(Kind::Checkbox, from, to - 1);
+        if done {
+            self.put(Kind::Done, to, self.text.len());
+        }
+        to
+    }
+
     /// `from`이 헤딩의 시작이면 표시하고, 내용이 시작하는 자리를 돌려준다.
     fn heading(&mut self, from: usize) -> usize {
         let rest = &self.text[from..];
@@ -135,7 +183,11 @@ impl Line<'_> {
     fn inline(&mut self, mut at: usize, end: usize) {
         while at < end {
             let rest = &self.text[at..end];
-            let found = self.code(at, rest).or_else(|| self.page_link(at, rest)).or_else(|| self.emphasis(at, rest));
+            let found = self
+                .code(at, rest)
+                .or_else(|| self.page_link(at, rest))
+                .or_else(|| self.link(at, rest))
+                .or_else(|| self.emphasis(at, rest));
             at += found.unwrap_or_else(|| {
                 let escaped = usize::from(rest.starts_with('\\'));
                 rest.chars().take(1 + escaped).map(char::len_utf8).sum()
@@ -167,6 +219,17 @@ impl Line<'_> {
         self.put(Kind::Marker, at, at + 2);
         self.put(Kind::Marker, at + end - 2, at + end);
         Some(end)
+    }
+
+    /// 일반 링크면 그 길이.
+    fn link(&mut self, at: usize, rest: &str) -> Option<usize> {
+        let link = link(rest).filter(|_| self.has(Syntax::Link))?;
+        self.put(Kind::Link, at, at + link.end);
+        if link.text > 0 {
+            self.put(Kind::Marker, at, at + 1);
+            self.put(Kind::Marker, at + link.text, at + link.end);
+        }
+        Some(link.end)
     }
 
     /// 강조면 안쪽까지 표시하고 그 길이.
@@ -206,6 +269,73 @@ fn page_link(rest: &str) -> Option<usize> {
     (!name.trim().is_empty() && !name.contains("[[")).then_some(name.len() + 4)
 }
 
+/// 체크박스와 뒤의 빈칸의 길이.
+pub const TASK: usize = "[ ] ".len();
+
+/// `text`가 체크박스로 시작하면, 끝낸 것인지.
+pub fn task(text: &str) -> Option<bool> {
+    match text.get(..TASK)? {
+        "[ ] " => Some(false),
+        "[x] " | "[X] " => Some(true),
+        _ => None,
+    }
+}
+
+struct Link<'a> {
+    /// 닫는 `]`의 자리. 주소만 적은 링크면 0.
+    text: usize,
+    url: &'a str,
+    end: usize,
+}
+
+/// `rest`가 `[글](주소)`나 `https://…`로 시작하면 그 링크.
+fn link(rest: &str) -> Option<Link<'_>> {
+    if let Some(body) = rest.strip_prefix('[') {
+        let text = 1 + body.find(']')?;
+        let url = rest[text + 1..].strip_prefix('(')?;
+        let mut open = 0;
+        let close = url.find(|c: char| match c {
+            '(' => {
+                open += 1;
+                false
+            }
+            ')' if open == 0 => true,
+            ')' => {
+                open -= 1;
+                false
+            }
+            c => c.is_whitespace(),
+        })?;
+        let fits = text > 1 && close > 0 && url[close..].starts_with(')');
+        return fits.then(|| Link { text, url: &url[..close], end: text + 2 + close + 1 });
+    }
+    let scheme = ["https://", "http://"].into_iter().find(|s| rest.starts_with(s))?;
+    // 주소에 바로 붙여 쓴 조사는 주소가 아니다.
+    let url = &rest[..rest.find(|c: char| !c.is_ascii_graphic() || "<>\"`".contains(c)).unwrap_or(rest.len())];
+    let mut url = url.trim_end_matches(['.', ',', ';', ':', '!', '?', '\'', '*', '~']);
+    while url.ends_with(')') && url.matches(')').count() > url.matches('(').count() {
+        url = &url[..url.len() - 1];
+    }
+    (url.len() > scheme.len()).then_some(Link { text: 0, url, end: url.len() })
+}
+
+/// `at`이 닿은 일반 링크의 주소.
+pub fn link_at(text: &str, at: Position) -> Option<String> {
+    let found = touched(text, Syntax::Link, Kind::Link, at)?;
+    link(&found).map(|link| link.url.to_owned())
+}
+
+/// `at`이 닿은 `kind`의 글.
+fn touched(text: &str, syntax: Syntax, kind: Kind, at: Position) -> Option<String> {
+    let line = text.split('\n').nth(at.line)?;
+    let spans = spans(text, &[syntax], &(at.line..at.line + 1));
+    let span = spans.iter().find(|s| {
+        s.kind == kind && s.start.line == at.line && s.start.column <= at.column && at.column <= s.end.column
+    })?;
+    let line: Vec<u16> = line.encode_utf16().collect();
+    String::from_utf16(&line[span.start.column..span.end.column]).ok()
+}
+
 /// Block의 글에서 Page Link의 이름이 있는 자리.
 pub fn page_links(text: &str) -> Vec<Range<usize>> {
     let mut out = Vec::new();
@@ -235,13 +365,8 @@ pub fn page_links(text: &str) -> Vec<Range<usize>> {
 
 /// `at`이 닿은 Page Link의 이름.
 pub fn page_link_at(text: &str, at: Position) -> Option<String> {
-    let line = text.split('\n').nth(at.line)?;
-    let spans = spans(text, &[Syntax::PageLink], &(at.line..at.line + 1));
-    let span = spans.iter().find(|s| {
-        s.kind == Kind::PageLink && s.start.line == at.line && s.start.column <= at.column && at.column <= s.end.column
-    })?;
-    let line: Vec<u16> = line.encode_utf16().collect();
-    String::from_utf16(&line[span.start.column + 2..span.end.column - 2]).ok()
+    let found = touched(text, Syntax::PageLink, Kind::PageLink, at)?;
+    Some(found[2..found.len() - 2].to_owned())
 }
 
 /// `body`에서 백틱 `ticks`개로 닫히는 자리.
@@ -270,7 +395,7 @@ fn close_emphasis(body: &str, mark: &str, closes: impl Fn(usize) -> bool) -> Opt
         let ticks = rest.bytes().take_while(|b| *b == b'`').count();
         if ticks > 0 {
             at += ticks + close_code(&rest[ticks..], ticks).map_or(0, |close| close + ticks);
-        } else if let Some(len) = page_link(rest) {
+        } else if let Some(len) = page_link(rest).or_else(|| Some(link(rest)?.end)) {
             at += len;
         } else if rest.starts_with('\\') {
             at += rest.chars().take(2).map(char::len_utf8).sum::<usize>();
@@ -364,6 +489,42 @@ mod tests {
         let pieces = pieces("- **가**\n- # **나**\n- 다", &[Syntax::Markdown], 2..3);
         let kinds: Vec<_> = pieces.into_iter().map(|(start, _, kinds)| (start.line, kinds)).collect();
         assert_eq!(kinds, [(1, vec![Kind::Heading(1)]), (2, vec![Kind::Marker])]);
+    }
+
+    #[test]
+    fn tasks_and_code_blocks() {
+        let on = [Syntax::Markdown, Syntax::Task, Syntax::CodeBlock];
+        let kinds = |text: &str| -> Vec<(usize, usize, Kind)> {
+            spans(text, &on, &(0..99)).iter().map(|s| (s.start.line, s.start.column, s.kind)).collect()
+        };
+        assert_eq!(kinds("- [ ] 할 일"), [(0, 0, Kind::Marker), (0, 2, Kind::Checkbox)]);
+        assert_eq!(kinds("- [x] 한 일"), [(0, 0, Kind::Marker), (0, 2, Kind::Checkbox), (0, 6, Kind::Done)]);
+        assert_eq!(kinds("- [y] 글 [ ] "), [(0, 0, Kind::Marker)]);
+        assert_eq!(
+            kinds("- ```rs\n  let\n  ```\n  let"),
+            [
+                (0, 0, Kind::Marker),
+                (0, 2, Kind::Marker),
+                (1, 2, Kind::CodeBlock),
+                (1, 2, Kind::Token(Token::Keyword)),
+                (2, 2, Kind::Marker),
+            ],
+        );
+    }
+
+    #[test]
+    fn links_have_addresses() {
+        let text = "- [글](https://a.b/c_(d)) https://a.b/x_y_z을 (http://c.d). _https://e.f/g_h i_ `http://no.no` [a](b c)";
+        let at = |part: &str| {
+            let column = text[..text.find(part).unwrap()].encode_utf16().count();
+            link_at(text, Position { line: 0, column })
+        };
+        assert_eq!(at("글").as_deref(), Some("https://a.b/c_(d)"));
+        assert_eq!(at("x_y").as_deref(), Some("https://a.b/x_y_z"));
+        assert_eq!(at("c.d").as_deref(), Some("http://c.d"));
+        assert_eq!(at("g_h").as_deref(), Some("https://e.f/g_h"));
+        assert_eq!(at("no.no"), None);
+        assert_eq!(at("a](b"), None);
     }
 
     #[test]

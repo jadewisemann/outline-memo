@@ -1,7 +1,10 @@
 //! Block 구조를 바꾸는 명령. 편집기에 한 번에 넣을 수정과 그 뒤의 선택을 계산한다.
 //! 열은 편집기와 같이 UTF-16 단위다.
 
-use crate::outline::{BULLET, INDENT, Parsed, bullet, indent_of, parse};
+use crate::{
+    outline::{BULLET, INDENT, Parsed, bullet, indent_of, parse},
+    syntax,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Position {
@@ -227,6 +230,47 @@ pub fn wrap(text: &str, selections: &[Selection], mark: &str) -> Change {
         moved = (end.line, if end.line == start.line { shift + step } else { step });
     }
     Change { edits, selections: out, order: Some((0..page.blocks.len()).map(Some).collect()) }
+}
+
+/// 고른 Block의 완료 상태를 함께 바꾼다. 체크박스가 없는 Block이 있으면 그것에만 붙인다.
+pub fn toggle_task(text: &str, selections: &[Selection]) -> Change {
+    let page = Page::new(text, &[]);
+    let mut blocks: Vec<usize> = selections
+        .iter()
+        .flat_map(|s| {
+            let (start, end) = s.range();
+            page.block_at(start.line)..=page.block_at(end.line)
+        })
+        .collect();
+    blocks.sort_unstable();
+    blocks.dedup();
+    let state = |block: &usize| {
+        let line = page.blocks[*block].first;
+        syntax::task(&page.lines[line][page.text_column(line)..])
+    };
+    let bare = blocks.iter().any(|b| state(b).is_none());
+    let done = blocks.iter().all(|b| state(b) == Some(true));
+    let mut edits = Vec::new();
+    let mut added = Vec::new(); // 글이 뒤로 밀린 줄과 그 자리
+    for block in blocks {
+        let line = page.blocks[block].first;
+        let at = page.text_column(line);
+        let mut edit = |start: usize, end: usize, text: &str| {
+            edits.push(Edit { start: Position { line, column: at + start }, end: Position { line, column: at + end }, text: text.to_owned() });
+        };
+        if !bare {
+            edit(1, 2, if done { " " } else { "x" });
+        } else if state(&block).is_none() {
+            edit(0, 0, "[ ] ");
+            added.push((line, at));
+        }
+    }
+    let shift = |p: Position| match added.iter().find(|(line, at)| *line == p.line && *at <= p.column) {
+        Some(_) => Position { column: p.column + syntax::TASK, ..p },
+        None => p,
+    };
+    let selections = selections.iter().map(|s| s.map(shift)).collect();
+    Change { edits, selections, order: Some((0..page.blocks.len()).map(Some).collect()) }
 }
 
 /// Block Selection의 한 묶음. 늘리는 동안 움직이지 않는 쪽과 움직이는 쪽의 Block이다.
@@ -1038,6 +1082,20 @@ mod tests {
         check("- 가 «나|\n- «다|", "- 가 **«나|**\n- **«다|**");
         check("- 가 **«나|** «라|", "- 가 «나| **«라|**");
         check("- 가«|", "- 가**«|**");
+    }
+
+    #[test]
+    fn tasks_change_together() {
+        let toggled = |text: &str| {
+            let (text, selections) = many(text);
+            let change = toggle_task(&text, &selections);
+            (apply(&text, &change.edits), change.selections[0].head.column)
+        };
+        assert_eq!(toggled("- 할|| 일"), ("- [ ] 할 일".to_owned(), 7));
+        assert_eq!(toggled("- [ ] 할|| 일"), ("- [x] 할 일".to_owned(), 7));
+        assert_eq!(toggled("- [x] 할|| 일"), ("- [ ] 할 일".to_owned(), 7));
+        assert_eq!(toggled("- [x] 가||\n  - 나||").0, "- [x] 가\n  - [ ] 나");
+        assert_eq!(toggled("- [x] 가||\n  - [ ] 나||").0, "- [x] 가\n  - [x] 나");
     }
 
     #[test]

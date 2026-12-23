@@ -1,6 +1,7 @@
 //! 앱의 Core. 화면(TSX)은 `outline-core`에서 [`Vault`]를 가져다 쓴다.
 
 mod command;
+mod highlight;
 mod outline;
 mod settings;
 mod syntax;
@@ -160,6 +161,9 @@ pub struct Folding {
 pub enum Syntax {
     Markdown,
     PageLink,
+    Task,
+    CodeBlock,
+    Link,
 }
 
 /// 서식의 종류.
@@ -172,6 +176,16 @@ pub enum SpanKind {
     Strike,
     Code,
     PageLink,
+    Link,
+    Checkbox,
+    Done,
+    CodeBlock,
+    TokenComment,
+    TokenString,
+    TokenConstant,
+    TokenKeyword,
+    TokenFunction,
+    TokenType,
 }
 
 /// 서식이 있는 자리. 서로 겹치지 않는다.
@@ -340,6 +354,11 @@ impl Vault {
     /// 지금 열린 Page의 이름.
     pub fn page_name(&self) -> String {
         self.page.as_ref().map(|page| page.name.clone()).unwrap_or_default()
+    }
+
+    /// 커서가 닿은 일반 링크의 주소.
+    pub fn link_at(&self, position: Position) -> Option<String> {
+        syntax::link_at(&self.text, position.into())
     }
 
     /// 커서가 닿은 Page Link가 가리키는 이름.
@@ -563,6 +582,11 @@ impl Vault {
     /// 선택한 글자를 `mark`로 감싸거나 푼다.
     pub fn wrap(&mut self, mark: String, selections: Vec<Selection>) -> Result<Change, String> {
         self.apply(command::wrap(&self.text, &self.positions(&selections), &mark))
+    }
+
+    /// 고른 Block을 할 일로 만들거나 완료 상태를 바꾼다.
+    pub fn toggle_task(&mut self, selections: Vec<Selection>) -> Result<Change, String> {
+        self.apply(command::toggle_task(&self.text, &self.positions(&selections)))
     }
 
     /// 편집기가 알려 온 새 텍스트를 저장한다.
@@ -808,6 +832,9 @@ impl From<Syntax> for syntax::Syntax {
         match s {
             Syntax::Markdown => Self::Markdown,
             Syntax::PageLink => Self::PageLink,
+            Syntax::Task => Self::Task,
+            Syntax::CodeBlock => Self::CodeBlock,
+            Syntax::Link => Self::Link,
         }
     }
 }
@@ -822,6 +849,16 @@ impl From<syntax::Kind> for SpanKind {
             syntax::Kind::Strike => Self::Strike,
             syntax::Kind::Code => Self::Code,
             syntax::Kind::PageLink => Self::PageLink,
+            syntax::Kind::Link => Self::Link,
+            syntax::Kind::Checkbox => Self::Checkbox,
+            syntax::Kind::Done => Self::Done,
+            syntax::Kind::CodeBlock => Self::CodeBlock,
+            syntax::Kind::Token(highlight::Token::Comment) => Self::TokenComment,
+            syntax::Kind::Token(highlight::Token::String) => Self::TokenString,
+            syntax::Kind::Token(highlight::Token::Constant) => Self::TokenConstant,
+            syntax::Kind::Token(highlight::Token::Keyword) => Self::TokenKeyword,
+            syntax::Kind::Token(highlight::Token::Function) => Self::TokenFunction,
+            syntax::Kind::Token(highlight::Token::Type) => Self::TokenType,
         }
     }
 }

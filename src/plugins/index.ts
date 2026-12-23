@@ -4,9 +4,12 @@ import type { Command, PageCommand } from "../commands";
 import { pluginOn } from "../settings";
 import type { Choice } from "../ui";
 import { backlink } from "./backlink";
+import { codeBlock } from "./codeBlock";
+import { link } from "./link";
 import { markdown } from "./markdown";
 import { pageLink } from "./pageLink";
 import { search } from "./search";
+import { task } from "./task";
 
 /**
  * 켜고 끌 수 있는 기능 하나(ADR 0003). 여기 적은 것이 Plugin이 앱에 더하는 전부이고,
@@ -29,6 +32,6 @@ export interface Plugin {
   panel?: () => JSX.Element;
 }
 
-export const plugins: Plugin[] = [markdown, pageLink, backlink, search];
+export const plugins: Plugin[] = [markdown, task, codeBlock, link, pageLink, backlink, search];
 
 export const active = () => plugins.filter(pluginOn);
