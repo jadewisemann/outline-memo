@@ -5,9 +5,13 @@ import { blockCommands } from "./blocks";
 import { bindKeys, keyTable, type PageContext, type PageMode } from "./commands";
 import { reserved } from "./keys";
 import { active } from "./plugins";
+import { setFocusEditor } from "./Sidebar";
 import { decorate, theme } from "./theme";
 import { caret, pickedBlocks } from "./status";
 import { returnFocusTo } from "./ui";
+
+/** Block의 첫 줄을 여는 기호. */
+const BULLET = "- ";
 
 /** 화면 위아래로 미리 꾸며 두는 줄의 수. */
 const MARGIN = 100;
@@ -15,7 +19,8 @@ const MARGIN = 100;
 /** Page 하나를 편집기 하나로 보여 준다(ADR 0002). */
 export function PageEditor(props: { vault: Vault; page: OpenPage }) {
   let editor!: EditorRef;
-  let selections: EditorSelection[] = [{ anchor: { line: 0, column: 0 }, head: { line: 0, column: 0 } }];
+  const start = { line: 0, column: BULLET.length };
+  let selections: EditorSelection[] = [{ anchor: start, head: start }];
   // 결과를 기다리는 실행 취소와 다시 실행의 수.
   let history = 0;
   const foldRanges = signal<EditorFoldRange[]>([]);
@@ -142,7 +147,8 @@ export function PageEditor(props: { vault: Vault; page: OpenPage }) {
     <Editor
       ref={(ref) => {
         editor = ref;
-        returnFocusTo(() => editor.focus());
+        editor.setSelections(selections);
+        setFocusEditor(() => editor.focus());
         refold();
       }}
       testID="page"
@@ -162,7 +168,10 @@ export function PageEditor(props: { vault: Vault; page: OpenPage }) {
       indentGuides={false}
       activeLine={false}
       tabSize={2}
-      onFocus={() => focused.set(true)}
+      onFocus={() => {
+        focused.set(true);
+        returnFocusTo(() => editor.focus());
+      }}
       onBlur={() => focused.set(false)}
       onSelectionChange={(event) => {
         selections = event.selections;

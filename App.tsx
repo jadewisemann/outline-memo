@@ -1,55 +1,55 @@
 import { effect, mount, signal, Storage, Text, View } from "nsh";
 import { Window } from "nsh/desktop";
-import { type OpenPage, Settings, Vault } from "outline-core";
+import { Settings } from "outline-core";
 import { appCommands } from "./src/appCommands";
 import { bindKeys, keyTable } from "./src/commands";
 import { PageEditor } from "./src/PageEditor";
+import { Sidebar } from "./src/Sidebar";
 import { openSettings } from "./src/settings";
 import { StatusBar } from "./src/status";
 import { applyTheme } from "./src/theme";
 import { Asking, busy, Palettes } from "./src/ui";
+import { openLast, revision, workspace } from "./src/workspace";
 
-// 마지막으로 보던 Vault와 Page. 메모와 섞이지 않게 Vault 밖에 둔다.
-const LAST_VAULT = "lastVault";
-const LAST_PAGE = "lastPage";
 /** 설정 파일의 경로. 없으면 기본 자리를 쓴다. */
 const SETTINGS = "settings";
 
-const opened = signal<{ path: string; vault: Vault; page: OpenPage } | null>(null);
 const failure = signal<string | null>(null);
 
 async function start() {
   openSettings((await Storage.getItem(SETTINGS)) ?? Settings.defaultPath(), applyTheme);
-  const path = (await Storage.getItem(LAST_VAULT)) ?? Vault.defaultPath();
-  const vault = new Vault(path);
-  const page = vault.openPage(await Storage.getItem(LAST_PAGE));
-  opened.set({ path, vault, page });
-  await Storage.setItem(LAST_VAULT, path);
-  await Storage.setItem(LAST_PAGE, page.id);
+  await openLast();
 }
 
 function Page() {
   return () => {
-    const now = opened();
+    const now = workspace();
     return now && <PageEditor vault={now.vault} page={now.page} />;
   };
 }
 
-/** Vault의 이름은 확장자를 뺀 파일 이름이다. */
-const vaultName = (path: string) => path.replace(/^.*\/|\.db$/g, "");
+/** 지금 Page의 이름. 이름을 바꿔도 편집기를 새로 만들지 않도록 따로 읽는다. */
+const pageName = () => {
+  revision();
+  const now = workspace();
+  return now ? now.vault.pageName(now.page.id) : "";
+};
 
 function App() {
   effect(() => {
-    if (!busy()) return bindKeys(keyTable(appCommands, undefined));
+    if (!busy() && workspace()) return bindKeys(keyTable(appCommands, undefined));
   });
   return () => {
     const error = failure();
     if (error) return <Text class="p-4 text-destructive">{`Vault를 열지 못했습니다: ${error}`}</Text>;
     return (
       <View class="flex-1 bg-background font-mono">
-        <Page />
+        <View class="flex-1 flex-row">
+          <Sidebar />
+          <Page />
+        </View>
         <Asking />
-        <StatusBar vault={vaultName(opened()?.path ?? "")} page={opened()?.page.name ?? ""} />
+        <StatusBar vault={workspace()?.name ?? ""} page={pageName()} />
         <Palettes />
       </View>
     );

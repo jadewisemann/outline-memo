@@ -26,6 +26,13 @@ pub struct OpenPage {
     pub text: String,
 }
 
+/// 사이드바의 한 줄.
+#[derive(Debug, Clone, JsObject)]
+pub struct SidebarRow {
+    pub id: String,
+    pub name: String,
+}
+
 /// Block 구조를 바꾸는 명령.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PropEnum)]
 pub enum BlockCommand {
@@ -191,6 +198,27 @@ impl Vault {
         self.picks.clear();
         self.page = Some((page.id.clone(), outline));
         Ok(OpenPage { id: page.id, name: page.name, text: self.text.clone() })
+    }
+
+    /// 사이드바에 보이는 줄.
+    pub fn rows(&self) -> Result<Vec<SidebarRow>, String> {
+        let pages = self.vault.pages().map_err(message)?;
+        Ok(pages.into_iter().map(|p| SidebarRow { id: p.id, name: p.name }).collect())
+    }
+
+    /// Page의 지금 이름.
+    pub fn page_name(&self, id: String) -> Result<String, String> {
+        Ok(self.vault.page(&id).map_err(message)?.map(|p| p.name).unwrap_or_default())
+    }
+
+    /// `name`이라는 Page를 만들고 그 ID를 돌려준다. 이미 있으면 그 Page의 ID다.
+    pub fn create_page(&self, name: String) -> Result<String, String> {
+        Ok(self.vault.create_page(&name).map_err(message)?.id)
+    }
+
+    /// Page의 이름을 바꾼다. 다른 Page가 쓰는 이름이면 바꾸지 않고 이유를 알린다.
+    pub fn rename_page(&self, id: String, name: String) -> Result<(), String> {
+        self.vault.rename_page(&id, &name).map_err(message)
     }
 
     /// `selections`에서 `command`를 실행하고 저장한다. 할 일이 없으면 `null`.
@@ -470,7 +498,7 @@ fn caret(at: command::Position) -> Selection {
     Selection { anchor: at.into(), head: at.into() }
 }
 
-fn message(error: rusqlite::Error) -> String {
+fn message(error: impl std::fmt::Display) -> String {
     error.to_string()
 }
 

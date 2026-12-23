@@ -2,11 +2,11 @@
 
 use std::{
     collections::{HashMap, HashSet},
-    fs,
+    fmt, fs,
     path::Path,
 };
 
-use rusqlite::{Connection, OptionalExtension, Result, params};
+use rusqlite::{Connection, OptionalExtension, Result, functions::FunctionFlags, params};
 
 use crate::outline::{Block, Outline, new_id};
 
@@ -28,7 +28,53 @@ CREATE TABLE block (
 CREATE INDEX block_page ON block (page_id);
 ",
     "ALTER TABLE block ADD COLUMN folded INTEGER NOT NULL DEFAULT 0;",
+    "
+ALTER TABLE page ADD COLUMN key TEXT NOT NULL DEFAULT '';
+UPDATE page SET key = name_key(name);
+CREATE UNIQUE INDEX page_key ON page (key);
+",
 ];
+
+/// 이름을 비교할 때 쓰는 모양. 대소문자와 앞뒤 공백만 다른 이름은 같은 이름이다.
+pub fn name_key(name: &str) -> String {
+    name.trim().to_lowercase()
+}
+
+/// Page 이름으로 쓸 수 있게 앞뒤 공백을 뗀 이름.
+fn valid_name(name: &str) -> Outcome<&str> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err(Error::Refused("이름을 써야 한다".to_owned()));
+    }
+    if name.contains("[[") || name.contains("]]") || name.contains(['\n', '\r']) {
+        return Err(Error::Refused("이름에 [[, ]], 줄바꿈은 쓸 수 없다".to_owned()));
+    }
+    Ok(name)
+}
+
+#[derive(Debug)]
+pub enum Error {
+    Db(rusqlite::Error),
+    /// 할 수 없는 일. 사용자에게 보여 줄 이유다.
+    Refused(String),
+}
+
+pub type Outcome<T> = std::result::Result<T, Error>;
+
+impl From<rusqlite::Error> for Error {
+    fn from(e: rusqlite::Error) -> Self {
+        Self::Db(e)
+    }
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Db(e) => e.fmt(f),
+            Self::Refused(reason) => f.write_str(reason),
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Page {
@@ -58,6 +104,8 @@ impl Vault {
         }
         let mut db = Connection::open(path)?;
         db.pragma_update(None, "foreign_keys", true)?;
+        let flags = FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC;
+        db.create_scalar_function("name_key", 1, flags, |c| Ok(name_key(&c.get::<String>(0)?)))?;
         let applied: usize = db.pragma_query_value(None, "user_version", |r| r.get::<_, u32>(0))? as usize;
         if applied < MIGRATIONS.len() {
             let tx = db.transaction()?;
@@ -82,11 +130,39 @@ impl Vault {
             .optional()
     }
 
-    pub fn create_page(&self, name: &str) -> Result<Page> {
-        let page = Page { id: new_id(), name: name.to_owned() };
+    pub fn pages(&self) -> Result<Vec<Page>> {
+        self.db.prepare("SELECT id, name FROM page ORDER BY id")?.query_map([], page)?.collect()
+    }
+
+    /// 같은 이름으로 보는 Page.
+    pub fn page_named(&self, name: &str) -> Result<Option<Page>> {
         self.db
-            .execute("INSERT INTO page (id, name) VALUES (?1, ?2)", params![page.id, page.name])?;
+            .query_row("SELECT id, name FROM page WHERE key = ?1", [name_key(name)], page)
+            .optional()
+    }
+
+    /// `name`이라는 Page를 만든다. 이미 있으면 그 Page다.
+    pub fn create_page(&self, name: &str) -> Outcome<Page> {
+        let name = valid_name(name)?;
+        if let Some(page) = self.page_named(name)? {
+            return Ok(page);
+        }
+        let page = Page { id: new_id(), name: name.to_owned() };
+        self.db.execute(
+            "INSERT INTO page (id, name, key) VALUES (?1, ?2, ?3)",
+            params![page.id, page.name, name_key(name)],
+        )?;
         Ok(page)
+    }
+
+    pub fn rename_page(&self, id: &str, name: &str) -> Outcome<()> {
+        let name = valid_name(name)?;
+        if self.page_named(name)?.is_some_and(|page| page.id != id) {
+            return Err(Error::Refused("같은 이름의 Page가 이미 있다".to_owned()));
+        }
+        self.db
+            .execute("UPDATE page SET name = ?2, key = ?3 WHERE id = ?1", params![id, name, name_key(name)])?;
+        Ok(())
     }
 
     pub fn load(&self, page: &str) -> Result<Outline> {
@@ -206,6 +282,23 @@ mod tests {
         for _ in 0..2 {
             let vault = Vault::open(&path).unwrap();
             assert_eq!(vault.load("p").unwrap().to_text(), "- 있던 글");
+        }
+    }
+
+    #[test]
+    fn names_differing_in_case_and_outer_spaces_are_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Vault::open(&dir.path().join("v.db")).unwrap();
+        let page = vault.create_page("  Rust 메모 ").unwrap();
+        assert_eq!(page.name, "Rust 메모");
+        assert_eq!(vault.create_page("rust 메모").unwrap(), page);
+        let other = vault.create_page("Rust  메모").unwrap(); // 가운데 공백은 다른 이름이다
+        assert!(matches!(vault.rename_page(&other.id, "RUST 메모"), Err(Error::Refused(_))));
+        vault.rename_page(&page.id, "RUST 메모").unwrap();
+        let names: Vec<_> = vault.pages().unwrap().into_iter().map(|p| p.name).collect();
+        assert_eq!(names, ["RUST 메모", "Rust  메모"]);
+        for name in ["", "  ", "가[[나", "가]]", "가\n나"] {
+            assert!(matches!(vault.create_page(name), Err(Error::Refused(_))), "{name:?}");
         }
     }
 

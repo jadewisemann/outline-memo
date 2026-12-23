@@ -2,6 +2,7 @@ import { blockCommands } from "./blocks";
 import type { Command, KeyTable } from "./commands";
 import { appCommands } from "./appCommands";
 import { plugins } from "./plugins";
+import { sidebarCommands } from "./Sidebar";
 
 export interface CommandGroup {
   title: string;
@@ -14,7 +15,11 @@ const pageGroups = (): CommandGroup[] => [
 ];
 
 /** 설정에서 키를 바꿀 수 있는 모든 명령. */
-export const commandGroups = (): CommandGroup[] => [{ title: "앱", commands: appCommands }, ...pageGroups()];
+export const commandGroups = (): CommandGroup[] => [
+  { title: "앱", commands: appCommands },
+  { title: "사이드바", commands: sidebarCommands },
+  ...pageGroups(),
+];
 
 /**
  * 편집 명령의 기본 키는 다른 키로 옮기거나 Plugin을 꺼도 편집기에 넘기지 않는다.

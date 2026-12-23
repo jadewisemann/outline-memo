@@ -11,6 +11,7 @@ const settingsOf = (vault: string) => vault.replace(/\.db$/, ".toml");
 async function openVault(lastVault: string, lastPage?: string) {
   const storage: Record<string, string> = { lastVault, settings: settingsOf(lastVault), ...(lastPage && { lastPage }) };
   const app = await open("./App.tsx", { storage, clock: {} });
+  await app.setViewport(1280, 800);
   await app.waitFor("id:page");
   await app.keyboard.press("cmd+right");
   for (const _ of lines(app)) await app.keyboard.press("down");
@@ -458,6 +459,37 @@ test("Theme 항목을 바꾸면 바로 보이고, 새 Theme으로 저장해 바�
   expect(size()).toBe(14);
   await configure(app, path, ["theme"], "큰 글자");
   expect(size()).toBe(20);
+});
+
+/** 사이드바에 보이는 줄. */
+const side = (app: App) => app.texts().slice(0, app.count("id:sidebar-row"));
+/** 미니버퍼에 `text`를 써서 답한다. */
+async function answer(app: App, text: string) {
+  await press(app, "mod+a");
+  await app.type("id:prompt", text);
+  await press(app, "enter");
+}
+
+test("Page를 만들고 사이드바에서 오가며 이름을 바꾼다", async () => {
+  const { app, path } = await openWith("- 가");
+  await press(app, "mod+n");
+  await answer(app, "Rust 메모");
+  expect(side(app)).toEqual(["시작", "Rust 메모"]);
+  await app.type("id:page", "나");
+  await press(app, "mod+0", "up", "enter");
+  expect(lines(app)).toEqual(["- 가"]);
+  await press(app, "mod+n");
+  await answer(app, " rust 메모 "); // 있는 이름이면 그 Page를 연다
+  expect(side(app)).toEqual(["시작", "Rust 메모"]);
+  expect(lines(app)).toEqual(["- 나"]);
+  await press(app, "f2");
+  await answer(app, "시작");
+  expect(app.shows("text:/이미 있다/")).toBe(true);
+  await answer(app, "RUST");
+  expect(side(app)).toEqual(["시작", "RUST"]);
+  await app.type("id:page", "다"); // 이름을 바꿔도 쓰던 자리로 돌아온다
+  const vault = new Vault(path);
+  expect(vault.openPage(vault.rows()[1].id).text).toBe("- 다나");
 });
 
 test("앱을 다시 열면 마지막 Vault와 Page, 내용이 그대로 열린다", async () => {
