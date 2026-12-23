@@ -230,6 +230,12 @@ impl Outline {
         }
     }
 
+    /// ID가 `id`인 Block의 첫 줄.
+    pub fn line_of(&self, id: &str) -> Option<usize> {
+        let at = self.blocks.iter().position(|b| b.id == id)?;
+        Some(self.blocks[..at].iter().map(|b| b.text.matches('\n').count() + 1).sum())
+    }
+
     fn block_at(&self, line: usize) -> Option<usize> {
         let mut last = 0;
         self.blocks.iter().position(|b| {

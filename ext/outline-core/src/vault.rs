@@ -80,7 +80,22 @@ CREATE TRIGGER block_link_update AFTER UPDATE OF text ON block WHEN old.text <> 
     INSERT INTO page_link SELECT DISTINCT new.id, value FROM json_each(link_keys(new.text));
 END;
 ",
+    "
+ALTER TABLE page ADD COLUMN deleted_at INTEGER;
+DROP INDEX page_key;
+CREATE UNIQUE INDEX page_key ON page (key) WHERE deleted_at IS NULL;
+",
 ];
+
+/// 지운 Page를 휴지통에 두는 시간(밀리초).
+pub const TRASH_MS: i64 = 30 * 24 * 60 * 60 * 1000;
+
+/// 휴지통에 있는 Page.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Trashed {
+    pub page: Page,
+    pub deleted_at: i64,
+}
 
 /// 이름을 비교할 때 쓰는 모양. 대소문자와 앞뒤 공백만 다른 이름은 같은 이름이다.
 pub fn name_key(name: &str) -> String {
@@ -173,20 +188,20 @@ impl Vault {
 
     pub fn page(&self, id: &str) -> Result<Option<Page>> {
         self.db
-            .query_row("SELECT id, name FROM page WHERE id = ?1", [id], page)
+            .query_row("SELECT id, name FROM page WHERE id = ?1 AND deleted_at IS NULL", [id], page)
             .optional()
     }
 
     pub fn first_page(&self) -> Result<Option<Page>> {
         self.db
-            .query_row("SELECT id, name FROM page ORDER BY id LIMIT 1", [], page)
+            .query_row("SELECT id, name FROM page WHERE deleted_at IS NULL ORDER BY id LIMIT 1", [], page)
             .optional()
     }
 
     /// 같은 이름으로 보는 Page.
     pub fn page_named(&self, name: &str) -> Result<Option<Page>> {
         self.db
-            .query_row("SELECT id, name FROM page WHERE key = ?1", [name_key(name)], page)
+            .query_row("SELECT id, name FROM page WHERE key = ?1 AND deleted_at IS NULL", [name_key(name)], page)
             .optional()
     }
 
@@ -215,6 +230,54 @@ impl Vault {
             )?;
             tree::add_page(db, &page.id, place)?;
             Ok(page)
+        })
+    }
+
+    /// `name`에 ` (2)`처럼 번호를 붙여, 쓰지 않는 이름으로 만든다.
+    pub fn free_name(&self, name: &str) -> Result<String> {
+        let mut free = name.to_owned();
+        let mut n = 2;
+        while self.page_named(&free)?.is_some() {
+            free = format!("{name} ({n})");
+            n += 1;
+        }
+        Ok(free)
+    }
+
+    /// Page를 휴지통으로 옮긴다. 들어 있던 Folder는 되살릴 때를 위해 기억한다.
+    pub fn trash(&self, id: &str, now: i64) -> Result<()> {
+        self.db.execute("UPDATE page SET deleted_at = ?2 WHERE id = ?1", params![id, now])?;
+        Ok(())
+    }
+
+    /// 휴지통의 Page. 나중에 지운 것부터.
+    pub fn trashed(&self) -> Result<Vec<Trashed>> {
+        self.db
+            .prepare("SELECT id, name, deleted_at FROM page WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC")?
+            .query_map([], |r| Ok(Trashed { page: page(r)?, deleted_at: r.get(2)? }))?
+            .collect()
+    }
+
+    /// 휴지통에서 되살린다. 그사이 같은 이름의 Page가 생겼으면 이름에 번호를 붙인다.
+    pub fn restore(&mut self, id: &str) -> Result<()> {
+        let name: String = self.db.query_row("SELECT name FROM page WHERE id = ?1", [id], |r| r.get(0))?;
+        let name = self.free_name(&name)?;
+        self.tree(|db| {
+            db.execute(
+                "UPDATE page SET deleted_at = NULL, name = ?2, key = ?3 WHERE id = ?1",
+                [id, &name, &name_key(&name)],
+            )?;
+            tree::settle(db, id)
+        })
+    }
+
+    /// 휴지통에 둔 지 30일이 지난 Page를 영구 삭제한다.
+    pub fn purge(&mut self, now: i64) -> Result<()> {
+        self.tree(|db| {
+            let old = "SELECT id FROM page WHERE deleted_at <= ?1";
+            db.execute(&format!("DELETE FROM block WHERE page_id IN ({old})"), [now - TRASH_MS])?;
+            db.execute(&format!("DELETE FROM page WHERE id IN ({old})"), [now - TRASH_MS])?;
+            Ok(())
         })
     }
 
@@ -394,6 +457,29 @@ mod tests {
         assert_eq!(text, "- [[새 이름]] [[다른 것]] `[[옛 이름]]`\n- [[새 이름]]");
         vault.rename_page(&old.id, "또").unwrap();
         assert!(vault.load(&page.id).unwrap().to_text().starts_with("- [[또]] "));
+    }
+
+    #[test]
+    fn a_trashed_page_frees_its_name_and_comes_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut vault = Vault::open(&dir.path().join("v.db")).unwrap();
+        let work = vault.tree(|db| tree::create_folder(db, "일", &Place::root())).unwrap();
+        let old = vault.create_page("메모", &at(&work, None)).unwrap();
+        let gone = vault.create_page("옛것", &Place::root()).unwrap();
+        let mut outline = Outline::default();
+        outline.update("- 글\n  - [[메모]]", &mut Removed::default());
+        vault.save(&gone.id, &outline).unwrap();
+        vault.trash(&old.id, 1000).unwrap();
+        vault.trash(&gone.id, 0).unwrap();
+        assert_eq!(shown(&mut vault), ["일/"]);
+        assert_eq!(vault.page_named("메모").unwrap(), None);
+        vault.create_page("메모", &Place::root()).unwrap();
+        vault.purge(TRASH_MS - 1).unwrap();
+        assert_eq!(vault.trashed().unwrap().len(), 2);
+        vault.purge(TRASH_MS).unwrap();
+        assert_eq!(vault.trashed().unwrap(), [Trashed { page: old.clone(), deleted_at: 1000 }]);
+        vault.restore(&old.id).unwrap();
+        assert_eq!(shown(&mut vault), ["일/", " 메모 (2)", "메모"]);
     }
 
     #[test]

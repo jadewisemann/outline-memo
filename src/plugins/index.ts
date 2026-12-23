@@ -1,5 +1,6 @@
 import type { Syntax } from "outline-core";
-import type { PageCommand } from "../commands";
+import type { JSX } from "nsh";
+import type { Command, PageCommand } from "../commands";
 import { pluginOn } from "../settings";
 import { markdown } from "./markdown";
 import { pageLink } from "./pageLink";
@@ -17,6 +18,10 @@ export interface Plugin {
   syntax?: Syntax;
   /** 편집기에 포커스가 있을 때 쓰는 명령. */
   commands?: PageCommand[];
+  /** 어디에 포커스가 있든 쓰는 명령. */
+  appCommands?: Command[];
+  /** 편집기 아래에 보이는 화면. */
+  panel?: () => JSX.Element;
 }
 
 export const plugins: Plugin[] = [markdown, pageLink];

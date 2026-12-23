@@ -4,6 +4,7 @@ import { Settings } from "outline-core";
 import { appCommands } from "./src/appCommands";
 import { bindKeys, keyTable } from "./src/commands";
 import { PageEditor } from "./src/PageEditor";
+import { active } from "./src/plugins";
 import { Sidebar } from "./src/Sidebar";
 import { openSettings } from "./src/settings";
 import { StatusBar } from "./src/status";
@@ -36,7 +37,7 @@ const pageName = () => {
 
 function App() {
   effect(() => {
-    if (!busy() && workspace()) return bindKeys(keyTable(appCommands, undefined));
+    if (!busy() && workspace()) return bindKeys(keyTable(appCommands(), undefined));
   });
   return () => {
     const error = failure();
@@ -45,7 +46,10 @@ function App() {
       <View class="flex-1 bg-background font-mono">
         <View class="flex-1 flex-row">
           <Sidebar />
-          <Page />
+          <View class="flex-1">
+            <Page />
+            <Each of={active().flatMap(({ panel }) => panel ?? [])}>{(panel) => panel()()}</Each>
+          </View>
         </View>
         <Asking />
         <StatusBar vault={workspace()?.name ?? ""} page={pageName()} />

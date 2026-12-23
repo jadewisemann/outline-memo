@@ -163,6 +163,11 @@ fn restructure_each(
     })
 }
 
+/// `line`에서 글자가 시작하는 자리.
+pub fn text_start(text: &str, line: usize) -> Position {
+    Position { line, column: Page::new(text, &[]).text_column(line) }
+}
+
 /// `prev`를 `next`로 바꾸는 가장 짧은 수정 하나.
 fn difference(prev: &str, next: &str) -> Edit {
     let same = |(a, b): &(char, char)| a == b;

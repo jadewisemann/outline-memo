@@ -26,6 +26,8 @@ pub struct OpenPage {
     pub id: Option<String>,
     pub name: String,
     pub text: String,
+    /// 처음에 커서를 둘 자리.
+    pub caret: Position,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PropEnum)]
@@ -56,6 +58,15 @@ pub struct SidebarRow {
 pub struct Place {
     pub folder: String,
     pub section: Option<String>,
+}
+
+/// 휴지통에 있는 Page.
+#[derive(Debug, Clone, JsObject)]
+pub struct TrashedPage {
+    pub id: String,
+    pub name: String,
+    /// 영구 삭제될 시각(밀리초).
+    pub expires_at: f64,
 }
 
 #[derive(Debug, Clone, JsObject)]
@@ -240,6 +251,42 @@ impl Vault {
             Some(page) => self.open_page(Some(page.id)),
             None => Ok(self.show(Open { id: None, name: name.trim().to_owned(), outline: Outline::default() })),
         }
+    }
+
+    /// Page를 열고 `block`에 커서를 둔다. 접힌 곳에 있으면 펼친다.
+    pub fn open_block(&mut self, page: String, block: String) -> Result<OpenPage, String> {
+        let mut open = self.open_page(Some(page))?;
+        let outline = self.outline()?;
+        if let Some(line) = outline.line_of(&block) {
+            outline.reveal(line);
+            self.write()?;
+            open.caret = command::text_start(&self.text, line).into();
+        }
+        Ok(open)
+    }
+
+    /// Page를 휴지통으로 옮긴다. `now`는 지금 시각(밀리초)이다.
+    pub fn trash(&self, page: String, now: f64) -> Result<(), String> {
+        self.vault.trash(&page, now as i64).map_err(message)
+    }
+
+    /// 휴지통의 Page. 나중에 지운 것부터.
+    pub fn trashed(&self) -> Result<Vec<TrashedPage>, String> {
+        let trashed = self.vault.trashed().map_err(message)?;
+        Ok(trashed
+            .into_iter()
+            .map(|t| TrashedPage { id: t.page.id, name: t.page.name, expires_at: (t.deleted_at + vault::TRASH_MS) as f64 })
+            .collect())
+    }
+
+    /// 휴지통에서 되살린다.
+    pub fn restore(&mut self, page: String) -> Result<(), String> {
+        self.vault.restore(&page).map_err(message)
+    }
+
+    /// 휴지통에 둔 지 30일이 지난 Page를 영구 삭제한다.
+    pub fn purge(&mut self, now: f64) -> Result<(), String> {
+        self.vault.purge(now as i64).map_err(message)
     }
 
     /// 지금 열린 Page의 ID. 아직 만들지 않았으면 `null`.
@@ -519,7 +566,7 @@ impl Vault {
         self.expected.clear();
         self.ranges.clear();
         self.picks.clear();
-        let open = OpenPage { id: page.id.clone(), name: page.name.clone(), text: self.text.clone() };
+        let open = OpenPage { id: page.id.clone(), name: page.name.clone(), text: self.text.clone(), caret: command::text_start(&self.text, 0).into() };
         self.page = Some(page);
         open
     }

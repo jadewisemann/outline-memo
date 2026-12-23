@@ -83,7 +83,7 @@ fn items(db: &Connection, folder: &str) -> Result<Vec<Item>> {
          LEFT JOIN page ON page.id = item.page_id
          LEFT JOIN folder ON folder.id = item.child_id
          LEFT JOIN section ON section.id = item.section_id
-         WHERE item.folder_id = ?1
+         WHERE item.folder_id = ?1 AND page.deleted_at IS NULL
          ORDER BY coalesce(section.position, -1), item.position",
     )?;
     let mut items: Vec<Item> = select
@@ -162,7 +162,7 @@ fn insert(db: &Connection, place: &Place, page: Option<&str>, child: Option<&str
 }
 
 /// 어느 Folder에도 없는 Page는 루트에, 하나라도 있으면 루트 밖에 둔다.
-fn settle(db: &Connection, page: &str) -> Result<()> {
+pub fn settle(db: &Connection, page: &str) -> Result<()> {
     let homes: u32 = db.query_row(
         "SELECT count(*) FROM item WHERE page_id = ?1 AND folder_id <> ?2",
         [page, ROOT],

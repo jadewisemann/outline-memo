@@ -2,7 +2,7 @@ import { computed } from "nsh";
 import type { Place, SidebarRow } from "outline-core";
 import { matching } from "./settingsScreen";
 import { ask, notice, openPalette } from "./ui";
-import { attempt, changed, openPage, pageId, revision, sidebarAt, workspace } from "./workspace";
+import { attempt, changed, openAny, openPage, pageId, revision, sidebarAt, workspace } from "./workspace";
 
 const ROOT = "root";
 
@@ -84,11 +84,43 @@ export const rename = ({ kind, id, name }: Pick<SidebarRow, "kind" | "id" | "nam
       }),
   });
 
-export const remove = ({ kind, id }: SidebarRow) => {
+/** Page는 휴지통으로 옮기고, Folder와 Section은 안의 것을 꺼내고 지운다. */
+export const remove = ({ kind, id, name }: Pick<SidebarRow, "kind" | "id" | "name">) => {
   const index = cursor();
-  act(() => vault().deleteGroup(kind, id));
+  if (kind !== "page") act(() => vault().deleteGroup(kind, id));
+  else {
+    act(() => vault().trash(id, Date.now()));
+    if (id === pageId()) openAny();
+    notice.set(`'${name}'을 휴지통으로 옮김`);
+  }
   moveTo(index);
 };
+
+const DAY = 24 * 60 * 60 * 1000;
+
+/** 휴지통. 고르면 되살린다. */
+export const openTrash = () =>
+  openPalette({
+    id: "trash",
+    placeholder: "휴지통에서 되살릴 Page",
+    choices(query) {
+      revision();
+      return matching(
+        vault()
+          .trashed()
+          .map(({ id, name, expiresAt }) => ({
+            key: id,
+            label: name,
+            detail: `${Math.ceil((expiresAt - Date.now()) / DAY)}일 뒤 영구 삭제`,
+            run() {
+              act(() => vault().restore(id));
+              return "stay";
+            },
+          })),
+        query,
+      );
+    },
+  });
 
 export const shift = (down: boolean) => {
   const row = current();

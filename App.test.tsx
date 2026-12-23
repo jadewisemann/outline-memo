@@ -37,7 +37,9 @@ const saved = (path: string) => new Vault(path).openPage().text;
 function lines(app: App) {
   const texts = app.texts();
   const vault = app.storage().lastVault.replace(/^.*\/|\.db$/g, "");
-  return texts.slice(app.count("id:sidebar-row"), texts.lastIndexOf(vault));
+  const shown = texts.slice(app.count("id:sidebar-row"), texts.lastIndexOf(vault));
+  const panel = shown.findIndex((text) => /^[▸▾] Backlink \d+$/.test(text));
+  return panel < 0 ? shown : shown.slice(0, panel);
 }
 /** 접힌 줄과 접기 표시를 뺀, 보이는 줄. */
 const shown = (app: App) => lines(app).filter((t) => !/^[\s⋯⌄›]*$/.test(t)).map((t) => t.replace(/ ⋯ ?$/, ""));
@@ -593,6 +595,33 @@ test("Page 이름을 바꾸면 지금 보는 Page의 링크도 바뀐다", async
   await answer(app, "처음");
   expect(lines(app)).toEqual(["- [[글]]", "- [[처음]]"]);
   expect(saved(path)).toBe("- [[글]]\n- [[처음]]");
+});
+
+test("지운 Page는 휴지통에서 되살릴 수 있고, 링크는 없는 Page로 가는 링크가 된다", async () => {
+  const { app } = await openWith("- [[메모]]");
+  await make(app, "page", "메모");
+  await app.type("id:page", "옛글");
+  await press(app, "mod+0", "mod+backspace");
+  expect(side(app)).toEqual(["시작"]);
+  expect(lines(app)).toEqual(["- [[메모]]"]);
+  await press(app, "mod+0", "mod+o"); // 편집 화면에서 따라간다
+  expect(lines(app)).toEqual(["- "]);
+  await app.type("id:page", "새글");
+  await press(app, "mod+alt+backspace");
+  expect(app.shows("text:30일 뒤 영구 삭제")).toBe(true);
+  await press(app, "enter", "escape");
+  expect(side(app).sort()).toEqual(["메모", "메모 (2)", "시작"]);
+});
+
+test("휴지통의 Page는 30일이 지나면 영구 삭제된다", async () => {
+  const { app } = await openWith("- 가");
+  await make(app, "page", "메모");
+  await press(app, "mod+0", "mod+backspace", "mod+alt+backspace");
+  const day = 24 * 60 * 60 * 1000;
+  await app.clock?.fastForward(29 * day);
+  expect(app.shows("text:1일 뒤 영구 삭제")).toBe(true);
+  await app.clock?.fastForward(day);
+  expect(app.count("text:/영구 삭제/")).toBe(0);
 });
 
 test("앱을 다시 열면 마지막 Vault와 Page, 내용이 그대로 열린다", async () => {

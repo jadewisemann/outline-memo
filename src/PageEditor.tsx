@@ -9,10 +9,7 @@ import { setFocusEditor } from "./Sidebar";
 import { decorate, theme } from "./theme";
 import { caret, pickedBlocks } from "./status";
 import { returnFocusTo } from "./ui";
-import { noticeCreated } from "./workspace";
-
-/** Block의 첫 줄을 여는 기호. */
-const BULLET = "- ";
+import { noticeCreated, workspace } from "./workspace";
 
 /** 화면 위아래로 미리 꾸며 두는 줄의 수. */
 const MARGIN = 100;
@@ -20,8 +17,7 @@ const MARGIN = 100;
 /** Page 하나를 편집기 하나로 보여 준다(ADR 0002). */
 export function PageEditor(props: { vault: Vault; page: OpenPage }) {
   let editor!: EditorRef;
-  const start = { line: 0, column: BULLET.length };
-  let selections: EditorSelection[] = [{ anchor: start, head: start }];
+  let selections: EditorSelection[] = [{ anchor: props.page.caret, head: props.page.caret }];
   // 결과를 기다리는 실행 취소와 다시 실행의 수.
   let history = 0;
   const foldRanges = signal<EditorFoldRange[]>([]);
@@ -154,12 +150,13 @@ export function PageEditor(props: { vault: Vault; page: OpenPage }) {
         editor.setSelections(selections);
         setFocusEditor(() => editor.focus());
         refold();
+        if (props.page.caret.line > 0) editor.revealPosition(props.page.caret, true);
       }}
       testID="page"
       class="flex-1"
       accessibilityLabel={props.page.name}
       defaultValue={props.page.text}
-      autoFocus
+      autoFocus={workspace()?.focus}
       autoIndent={false}
       autoClose={false}
       softWrap

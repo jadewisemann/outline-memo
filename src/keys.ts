@@ -1,6 +1,6 @@
 import { blockCommands } from "./blocks";
 import type { Command, KeyTable } from "./commands";
-import { appCommands } from "./appCommands";
+import { baseCommands } from "./appCommands";
 import { plugins } from "./plugins";
 import { sidebarCommands } from "./Sidebar";
 
@@ -11,12 +11,13 @@ export interface CommandGroup {
 
 const pageGroups = (): CommandGroup[] => [
   { title: "편집", commands: blockCommands },
-  ...plugins.flatMap(({ title, commands }) => (commands ? [{ title, commands }] : [])),
+  ...plugins.flatMap(({ title, commands = [] }) => (commands.length ? [{ title, commands }] : [])),
 ];
 
 /** 설정에서 키를 바꿀 수 있는 모든 명령. */
 export const commandGroups = (): CommandGroup[] => [
-  { title: "앱", commands: appCommands },
+  { title: "앱", commands: baseCommands },
+  ...plugins.flatMap(({ title, appCommands = [] }) => (appCommands.length ? [{ title, commands: appCommands }] : [])),
   { title: "사이드바", commands: sidebarCommands },
   ...pageGroups(),
 ];
