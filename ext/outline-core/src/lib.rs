@@ -22,7 +22,8 @@ fn native(registry: &mut Registry) {
 /// 편집기에 띄울 Page.
 #[derive(Debug, Clone, JsObject)]
 pub struct OpenPage {
-    pub id: String,
+    /// 아직 만들지 않은 Page면 없다.
+    pub id: Option<String>,
     pub name: String,
     pub text: String,
 }
@@ -132,6 +133,7 @@ pub struct Folding {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PropEnum)]
 pub enum Syntax {
     Markdown,
+    PageLink,
 }
 
 /// 서식의 종류.
@@ -143,6 +145,7 @@ pub enum SpanKind {
     Italic,
     Strike,
     Code,
+    PageLink,
 }
 
 /// 서식이 있는 자리. 서로 겹치지 않는다.
@@ -169,11 +172,19 @@ pub struct Picked {
     pub blocks: u32,
 }
 
+/// 편집기에 띄운 Page.
+struct Open {
+    /// 없는 Page로 가는 링크를 따라왔으면 내용이 생길 때까지 없다.
+    id: Option<String>,
+    name: String,
+    outline: Outline,
+}
+
 /// 열려 있는 Vault. 한 번에 Page 하나를 편집한다.
 #[class]
 pub struct Vault {
     vault: vault::Vault,
-    page: Option<(String, Outline)>,
+    page: Option<Open>,
     text: String,
     /// 편집기에 적용하라고 돌려준 변경의 결과 가운데 아직 편집기가 알려 오지 않은 것.
     /// 마지막은 `text`와 같다.
@@ -219,16 +230,31 @@ impl Vault {
                 None => self.vault.create_page("시작", &tree::Place::root()).map_err(message)?,
             },
         };
-        let mut outline = self.vault.load(&page.id).map_err(message)?;
-        if outline.blocks().is_empty() {
-            outline.update("", &mut self.removed);
+        let outline = self.vault.load(&page.id).map_err(message)?;
+        Ok(self.show(Open { id: Some(page.id), name: page.name, outline }))
+    }
+
+    /// `name`이라는 Page를 연다. 없으면 빈 Page를 띄우고, 내용이 처음 생길 때 만든다.
+    pub fn open_named(&mut self, name: String) -> Result<OpenPage, String> {
+        match self.vault.page_named(&name).map_err(message)? {
+            Some(page) => self.open_page(Some(page.id)),
+            None => Ok(self.show(Open { id: None, name: name.trim().to_owned(), outline: Outline::default() })),
         }
-        self.text = outline.to_text();
-        self.expected.clear();
-        self.ranges.clear();
-        self.picks.clear();
-        self.page = Some((page.id.clone(), outline));
-        Ok(OpenPage { id: page.id, name: page.name, text: self.text.clone() })
+    }
+
+    /// 지금 열린 Page의 ID. 아직 만들지 않았으면 `null`.
+    pub fn page_id(&self) -> Option<String> {
+        self.page.as_ref()?.id.clone()
+    }
+
+    /// 지금 열린 Page의 이름.
+    pub fn page_name(&self) -> String {
+        self.page.as_ref().map(|page| page.name.clone()).unwrap_or_default()
+    }
+
+    /// 커서가 닿은 Page Link가 가리키는 이름.
+    pub fn page_link_at(&self, position: Position) -> Option<String> {
+        syntax::page_link_at(&self.text, position.into())
     }
 
     /// 사이드바에 보이는 줄.
@@ -299,23 +325,24 @@ impl Vault {
         self.tree(|db| tree::sort_by_name(db, &folder, on))
     }
 
-    /// Page의 지금 이름.
-    pub fn page_name(&self, id: String) -> Result<String, String> {
-        Ok(self.vault.page(&id).map_err(message)?.map(|p| p.name).unwrap_or_default())
-    }
-
     /// `name`이라는 Page를 `place`에 만들고 그 ID를 돌려준다. 이미 있으면 그 Page의 ID다.
     pub fn create_page(&mut self, name: String, place: Option<Place>) -> Result<String, String> {
         let place = place.map_or_else(tree::Place::root, Into::into);
         Ok(self.vault.create_page(&name, &place).map_err(message)?.id)
     }
 
-    /// 이름을 바꾼다. 다른 Page가 쓰는 이름이면 바꾸지 않고 이유를 알린다.
-    pub fn rename(&mut self, kind: RowKind, id: String, name: String) -> Result<(), String> {
-        match kind {
-            RowKind::Page => self.vault.rename_page(&id, &name).map_err(message),
-            _ => self.tree(|db| tree::rename(db, kind.into(), &id, &name)),
+    /// 이름을 바꾼다. 다른 Page가 쓰는 이름이면 바꾸지 않고 이유를 알린다. 지금 열린 Page의
+    /// Page Link도 바뀌어서 다시 열어야 하면 `true`.
+    pub fn rename(&mut self, kind: RowKind, id: String, name: String) -> Result<bool, String> {
+        if kind != RowKind::Page {
+            self.tree(|db| tree::rename(db, kind.into(), &id, &name))?;
+            return Ok(false);
         }
+        self.vault.rename_page(&id, &name).map_err(message)?;
+        let Some(page) = &mut self.page else { return Ok(false) };
+        let Some(open) = &page.id else { return Ok(false) };
+        page.name = self.vault.page(open).map_err(message)?.map(|p| p.name).unwrap_or_default();
+        Ok(self.vault.load(open).map_err(message)?.to_text() != self.text)
     }
 
     /// `selections`에서 `command`를 실행하고 저장한다. 할 일이 없으면 `null`.
@@ -484,6 +511,19 @@ impl Vault {
 }
 
 impl Vault {
+    fn show(&mut self, mut page: Open) -> OpenPage {
+        if page.outline.blocks().is_empty() {
+            page.outline.update("", &mut self.removed);
+        }
+        self.text = page.outline.to_text();
+        self.expected.clear();
+        self.ranges.clear();
+        self.picks.clear();
+        let open = OpenPage { id: page.id.clone(), name: page.name.clone(), text: self.text.clone() };
+        self.page = Some(page);
+        open
+    }
+
     fn tree<T, E: From<rusqlite::Error> + std::fmt::Display>(
         &mut self,
         action: impl FnOnce(&rusqlite::Connection) -> Result<T, E>,
@@ -527,7 +567,7 @@ impl Vault {
     }
 
     fn save(&mut self, text: &str, order: Option<&[Option<usize>]>) -> Result<(), String> {
-        let Some((_, outline)) = &mut self.page else {
+        let Some(Open { outline, .. }) = &mut self.page else {
             return Err("열린 Page가 없다".to_owned());
         };
         match order {
@@ -543,14 +583,20 @@ impl Vault {
     }
 
     fn outline(&mut self) -> Result<&mut Outline, String> {
-        self.page.as_mut().map(|(_, outline)| outline).ok_or_else(|| "열린 Page가 없다".to_owned())
+        self.page.as_mut().map(|page| &mut page.outline).ok_or_else(|| "열린 Page가 없다".to_owned())
     }
 
     fn write(&mut self) -> Result<(), String> {
-        match &self.page {
-            Some((page, outline)) => self.vault.save(page, outline).map_err(message),
-            None => Err("열린 Page가 없다".to_owned()),
-        }
+        let page = self.page.as_mut().ok_or("열린 Page가 없다")?;
+        let id = match &page.id {
+            Some(id) => id,
+            None if page.outline.blocks().iter().all(|b| b.text.is_empty()) => return Ok(()),
+            None => {
+                let created = self.vault.create_page(&page.name, &tree::Place::root()).map_err(message)?;
+                page.id.insert(created.id)
+            }
+        };
+        self.vault.save(id, &page.outline).map_err(message)
     }
 }
 
@@ -665,6 +711,7 @@ impl From<Syntax> for syntax::Syntax {
     fn from(s: Syntax) -> Self {
         match s {
             Syntax::Markdown => Self::Markdown,
+            Syntax::PageLink => Self::PageLink,
         }
     }
 }
@@ -678,6 +725,7 @@ impl From<syntax::Kind> for SpanKind {
             syntax::Kind::Italic => Self::Italic,
             syntax::Kind::Strike => Self::Strike,
             syntax::Kind::Code => Self::Code,
+            syntax::Kind::PageLink => Self::PageLink,
         }
     }
 }

@@ -9,6 +9,7 @@ import { setFocusEditor } from "./Sidebar";
 import { decorate, theme } from "./theme";
 import { caret, pickedBlocks } from "./status";
 import { returnFocusTo } from "./ui";
+import { noticeCreated } from "./workspace";
 
 /** Block의 첫 줄을 여는 기호. */
 const BULLET = "- ";
@@ -35,7 +36,10 @@ export function PageEditor(props: { vault: Vault; page: OpenPage }) {
   };
   /** Core의 텍스트가 바뀔 때마다 는다. */
   const revision = signal(0);
-  const changed = () => revision.update((n) => n + 1);
+  const changed = () => {
+    revision.update((n) => n + 1);
+    noticeCreated();
+  };
   const spans = computed(() => {
     revision();
     return props.vault.spans(active().flatMap(({ syntax }) => syntax ?? []), shown());

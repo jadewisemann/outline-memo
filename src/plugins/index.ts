@@ -2,6 +2,7 @@ import type { Syntax } from "outline-core";
 import type { PageCommand } from "../commands";
 import { pluginOn } from "../settings";
 import { markdown } from "./markdown";
+import { pageLink } from "./pageLink";
 
 /**
  * 켜고 끌 수 있는 기능 하나(ADR 0003). 여기 적은 것이 Plugin이 앱에 더하는 전부이고,
@@ -18,6 +19,6 @@ export interface Plugin {
   commands?: PageCommand[];
 }
 
-export const plugins: Plugin[] = [markdown];
+export const plugins: Plugin[] = [markdown, pageLink];
 
 export const active = () => plugins.filter(pluginOn);

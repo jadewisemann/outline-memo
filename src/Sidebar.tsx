@@ -3,7 +3,7 @@ import type { SidebarRow } from "outline-core";
 import { bindKeys, type Command, keyTable } from "./commands";
 import { current, cursor, moveTo, remove, rename, rows, setOpen, shift, toggleSort } from "./tree";
 import { busy, returnFocusTo } from "./ui";
-import { openPage, workspace } from "./workspace";
+import { openPage, pageId } from "./workspace";
 
 let view: ViewRef | undefined;
 export const focusSidebar = () => view?.focus();
@@ -101,7 +101,7 @@ export function Sidebar() {
           >
             <Text
               testID="sidebar-row"
-              class={`truncate ${row().kind === "section" ? "text-muted-foreground" : row().id === workspace()?.page.id ? "text-primary" : "text-foreground"}`}
+              class={`truncate ${row().kind === "section" ? "text-muted-foreground" : row().id === pageId() ? "text-primary" : "text-foreground"}`}
             >
               {label(row())}
             </Text>

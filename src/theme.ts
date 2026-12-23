@@ -154,6 +154,7 @@ const SHAPE: Partial<Record<SpanKind, string>> = {
   bold: "font-bold",
   italic: "italic",
   strike: "line-through",
+  pageLink: "underline",
 };
 
 /** 서식마다의 색 이름. 색이 겹치면 안쪽 서식의 색을 쓴다. */
@@ -162,6 +163,7 @@ const COLOR: Partial<Record<SpanKind, string>> = {
   bold: "strong",
   strike: "muted-foreground",
   code: "code",
+  pageLink: "primary",
 };
 
 /** 서식을 화면의 모양으로 바꾼다. 글자는 그대로 두고 색과 굵기, 크기만 바꾼다. */

@@ -10,6 +10,7 @@ use rusqlite::{Connection, OptionalExtension, Result, functions::FunctionFlags, 
 
 use crate::{
     outline::{Block, Outline, new_id},
+    syntax::page_links,
     tree::{self, Place},
 };
 
@@ -62,6 +63,22 @@ CREATE TABLE item (
 );
 INSERT INTO item (id, folder_id, position, page_id)
     SELECT id, 'root', row_number() OVER (ORDER BY id) - 1, id FROM page;
+",
+    "
+CREATE TABLE page_link (
+    block_id TEXT NOT NULL REFERENCES block (id) ON DELETE CASCADE,
+    key TEXT NOT NULL,
+    PRIMARY KEY (block_id, key)
+) WITHOUT ROWID;
+CREATE INDEX page_link_key ON page_link (key);
+INSERT INTO page_link SELECT DISTINCT block.id, value FROM block, json_each(link_keys(block.text));
+CREATE TRIGGER block_link_insert AFTER INSERT ON block BEGIN
+    INSERT INTO page_link SELECT DISTINCT new.id, value FROM json_each(link_keys(new.text));
+END;
+CREATE TRIGGER block_link_update AFTER UPDATE OF text ON block WHEN old.text <> new.text BEGIN
+    DELETE FROM page_link WHERE block_id = new.id;
+    INSERT INTO page_link SELECT DISTINCT new.id, value FROM json_each(link_keys(new.text));
+END;
 ",
 ];
 
@@ -136,6 +153,12 @@ impl Vault {
         db.pragma_update(None, "foreign_keys", true)?;
         let flags = FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC;
         db.create_scalar_function("name_key", 1, flags, |c| Ok(name_key(&c.get::<String>(0)?)))?;
+        // Page Link를 뽑는 규칙은 트리거에서도 쓴다.
+        db.create_scalar_function("link_keys", 1, flags, |c| {
+            let text: String = c.get(0)?;
+            let keys: Vec<String> = page_links(&text).into_iter().map(|r| name_key(&text[r])).collect();
+            Ok(serde_json::json!(keys).to_string())
+        })?;
         let applied: usize = db.pragma_query_value(None, "user_version", |r| r.get::<_, u32>(0))? as usize;
         if applied < MIGRATIONS.len() {
             let tx = db.transaction()?;
@@ -195,14 +218,29 @@ impl Vault {
         })
     }
 
-    pub fn rename_page(&self, id: &str, name: &str) -> Outcome<()> {
+    /// 이름을 바꾸고, 이 Page를 가리키던 모든 Page Link를 새 이름으로 고친다.
+    pub fn rename_page(&mut self, id: &str, name: &str) -> Outcome<()> {
         let name = valid_name(name)?;
         if self.page_named(name)?.is_some_and(|page| page.id != id) {
             return Err(Error::Refused("같은 이름의 Page가 이미 있다".to_owned()));
         }
-        self.db
-            .execute("UPDATE page SET name = ?2, key = ?3 WHERE id = ?1", params![id, name, name_key(name)])?;
-        Ok(())
+        self.tree(|db| {
+            let old: String = db.query_row("SELECT key FROM page WHERE id = ?1", [id], |r| r.get(0))?;
+            db.execute("UPDATE page SET name = ?2, key = ?3 WHERE id = ?1", params![id, name, name_key(name)])?;
+            let linking: Vec<(String, String)> = db
+                .prepare("SELECT id, text FROM block JOIN page_link ON block_id = id WHERE key = ?1")?
+                .query_map([&old], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<Result<_>>()?;
+            for (block, mut text) in linking {
+                for link in page_links(&text).into_iter().rev() {
+                    if name_key(&text[link.clone()]) == old {
+                        text.replace_range(link, name);
+                    }
+                }
+                db.execute("UPDATE block SET text = ?2 WHERE id = ?1", [block, text])?;
+            }
+            Ok(())
+        })
     }
 
     pub fn load(&self, page: &str) -> Result<Outline> {
@@ -340,6 +378,22 @@ mod tests {
         for name in ["", "  ", "가[[나", "가]]", "가\n나"] {
             assert!(matches!(vault.create_page(name, &Place::root()), Err(Error::Refused(_))), "{name:?}");
         }
+    }
+
+    #[test]
+    fn links_follow_a_renamed_page() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut vault = Vault::open(&dir.path().join("v.db")).unwrap();
+        let old = vault.create_page("옛 이름", &Place::root()).unwrap();
+        let page = vault.create_page("메모", &Place::root()).unwrap();
+        let mut outline = Outline::default();
+        outline.update("- [[옛 이름]] [[다른 것]] `[[옛 이름]]`\n- [[ 옛 이름 ]]", &mut Removed::default());
+        vault.save(&page.id, &outline).unwrap();
+        vault.rename_page(&old.id, "새 이름").unwrap();
+        let text = vault.load(&page.id).unwrap().to_text();
+        assert_eq!(text, "- [[새 이름]] [[다른 것]] `[[옛 이름]]`\n- [[새 이름]]");
+        vault.rename_page(&old.id, "또").unwrap();
+        assert!(vault.load(&page.id).unwrap().to_text().starts_with("- [[또]] "));
     }
 
     #[test]

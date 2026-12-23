@@ -567,6 +567,34 @@ test("같은 Page가 Folder마다 다른 Section에 있다", async () => {
   expect(side(app)).toEqual(["시작", "▾ 일", "  ── 보관", "  메모", "▾ 글", "  메모"]);
 });
 
+test("Page Link를 따라가고, 없는 Page는 처음 쓸 때 만든다", async () => {
+  const { app, path } = await openWith("- [[없는 것]]");
+  const link = app.spanStyle("text:없는");
+  expect(link.underline).toBe(true);
+  expect(app.spanStyle("text:[[").underline).toBe(true);
+  await press(app, "mod+o");
+  expect(lines(app)).toEqual(["- "]);
+  expect(side(app)).toEqual(["시작"]);
+  await app.type("id:page", "글");
+  expect(side(app)).toEqual(["시작", "없는 것"]);
+  await app.type("id:page", " [[ 시작 ]]");
+  await press(app, "mod+o");
+  expect(lines(app)).toEqual(["- [[없는 것]]"]);
+  expect(new Vault(path).openNamed("없는 것").text).toBe("- 글 [[ 시작 ]]");
+});
+
+test("Page 이름을 바꾸면 지금 보는 Page의 링크도 바뀐다", async () => {
+  const { app, path } = await openWith("- [[메모]]\n- [[시작]]");
+  await make(app, "page", "메모");
+  await press(app, "mod+0", "up", "enter", "mod+0", "down", "f2");
+  await answer(app, "글");
+  expect(lines(app)).toEqual(["- [[글]]", "- [[시작]]"]);
+  await press(app, "f2");
+  await answer(app, "처음");
+  expect(lines(app)).toEqual(["- [[글]]", "- [[처음]]"]);
+  expect(saved(path)).toBe("- [[글]]\n- [[처음]]");
+});
+
 test("앱을 다시 열면 마지막 Vault와 Page, 내용이 그대로 열린다", async () => {
   const path = newVault();
   const app = await openVault(path);

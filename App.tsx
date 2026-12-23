@@ -31,8 +31,7 @@ function Page() {
 /** 지금 Page의 이름. 이름을 바꿔도 편집기를 새로 만들지 않도록 따로 읽는다. */
 const pageName = () => {
   revision();
-  const now = workspace();
-  return now ? now.vault.pageName(now.page.id) : "";
+  return workspace()?.vault.pageName() ?? "";
 };
 
 function App() {

@@ -12,6 +12,7 @@ use crate::{
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Syntax {
     Markdown,
+    PageLink,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -24,6 +25,7 @@ pub enum Kind {
     Italic,
     Strike,
     Code,
+    PageLink,
 }
 
 /// 줄 하나 안의 자리.
@@ -133,7 +135,8 @@ impl Line<'_> {
     fn inline(&mut self, mut at: usize, end: usize) {
         while at < end {
             let rest = &self.text[at..end];
-            at += self.code(at, rest).or_else(|| self.emphasis(at, rest)).unwrap_or_else(|| {
+            let found = self.code(at, rest).or_else(|| self.page_link(at, rest)).or_else(|| self.emphasis(at, rest));
+            at += found.unwrap_or_else(|| {
                 let escaped = usize::from(rest.starts_with('\\'));
                 rest.chars().take(1 + escaped).map(char::len_utf8).sum()
             });
@@ -154,6 +157,15 @@ impl Line<'_> {
             self.put(Kind::Marker, at, at + ticks);
             self.put(Kind::Marker, at + end - ticks, at + end);
         }
+        Some(end)
+    }
+
+    /// Page Link면 그 길이.
+    fn page_link(&mut self, at: usize, rest: &str) -> Option<usize> {
+        let end = page_link(rest).filter(|_| self.has(Syntax::PageLink))?;
+        self.put(Kind::PageLink, at, at + end);
+        self.put(Kind::Marker, at, at + 2);
+        self.put(Kind::Marker, at + end - 2, at + end);
         Some(end)
     }
 
@@ -187,6 +199,51 @@ impl Line<'_> {
     }
 }
 
+/// `rest`가 `[[이름]]`으로 시작하면 그 길이.
+fn page_link(rest: &str) -> Option<usize> {
+    let body = rest.strip_prefix("[[")?;
+    let name = &body[..body.find("]]")?];
+    (!name.trim().is_empty() && !name.contains("[[")).then_some(name.len() + 4)
+}
+
+/// Block의 글에서 Page Link의 이름이 있는 자리.
+pub fn page_links(text: &str) -> Vec<Range<usize>> {
+    let mut out = Vec::new();
+    let mut start = 0;
+    let mut fence = false;
+    for line in text.split('\n') {
+        if line.starts_with("```") {
+            fence = !fence;
+        }
+        let mut at = 0;
+        while !fence && at < line.len() {
+            let rest = &line[at..];
+            let ticks = rest.bytes().take_while(|b| *b == b'`').count();
+            at += if ticks > 0 {
+                ticks + close_code(&rest[ticks..], ticks).map_or(0, |close| close + ticks)
+            } else if let Some(len) = page_link(rest) {
+                out.push(start + at + 2..start + at + len - 2);
+                len
+            } else {
+                rest.chars().take(1 + usize::from(rest.starts_with('\\'))).map(char::len_utf8).sum()
+            };
+        }
+        start += line.len() + 1;
+    }
+    out
+}
+
+/// `at`이 닿은 Page Link의 이름.
+pub fn page_link_at(text: &str, at: Position) -> Option<String> {
+    let line = text.split('\n').nth(at.line)?;
+    let spans = spans(text, &[Syntax::PageLink], &(at.line..at.line + 1));
+    let span = spans.iter().find(|s| {
+        s.kind == Kind::PageLink && s.start.line == at.line && s.start.column <= at.column && at.column <= s.end.column
+    })?;
+    let line: Vec<u16> = line.encode_utf16().collect();
+    String::from_utf16(&line[span.start.column + 2..span.end.column - 2]).ok()
+}
+
 /// `body`에서 백틱 `ticks`개로 닫히는 자리.
 fn close_code(body: &str, ticks: usize) -> Option<usize> {
     let mut at = 0;
@@ -213,6 +270,8 @@ fn close_emphasis(body: &str, mark: &str, closes: impl Fn(usize) -> bool) -> Opt
         let ticks = rest.bytes().take_while(|b| *b == b'`').count();
         if ticks > 0 {
             at += ticks + close_code(&rest[ticks..], ticks).map_or(0, |close| close + ticks);
+        } else if let Some(len) = page_link(rest) {
+            at += len;
         } else if rest.starts_with('\\') {
             at += rest.chars().take(2).map(char::len_utf8).sum::<usize>();
         } else if rest.starts_with(symbol) {
@@ -305,6 +364,22 @@ mod tests {
         let pieces = pieces("- **가**\n- # **나**\n- 다", &[Syntax::Markdown], 2..3);
         let kinds: Vec<_> = pieces.into_iter().map(|(start, _, kinds)| (start.line, kinds)).collect();
         assert_eq!(kinds, [(1, vec![Kind::Heading(1)]), (2, vec![Kind::Marker])]);
+    }
+
+    #[test]
+    fn page_links_are_found_outside_code() {
+        let text = "- [[가 나]] `[[코드]]` _[[a_b]]_\n  ```\n  [[블록]]\n  ```\n  \\[[아님]] [[]] [[다]]";
+        let names = |text: &str| -> Vec<String> {
+            page_links(text).into_iter().map(|r| text[r].to_owned()).collect()
+        };
+        let block = parse(text).remove(0).text;
+        assert_eq!(names(&block), ["가 나", "a_b", "다"]);
+        let at = |line, column| page_link_at(text, Position { line, column });
+        assert_eq!(at(0, 2).as_deref(), Some("가 나"));
+        assert_eq!(at(0, 9).as_deref(), Some("가 나"));
+        assert_eq!(at(0, 10), None);
+        assert_eq!(at(0, 13), None);
+        assert_eq!(at(2, 5), None);
     }
 
     #[test]

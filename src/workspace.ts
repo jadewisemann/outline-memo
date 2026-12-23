@@ -17,6 +17,8 @@ export interface Workspace {
 
 /** 지금 열린 Vault와 Page. 한 번에 하나만 열린다. */
 export const workspace = signal<Workspace | null>(null);
+/** 지금 Page의 ID. 아직 만들지 않은 Page면 `null`. */
+export const pageId = signal<string | null>(null);
 /** 사이드바에서 커서가 있는 줄의 key. `null`이면 지금 Page의 줄이다. */
 export const sidebarAt = signal<string | null>(null);
 /** Page와 Folder의 이름이나 자리가 바뀔 때마다 는다. */
@@ -32,7 +34,17 @@ function show(next: Workspace) {
   workspace.set(next);
   changed();
   void Storage.setItem(LAST_VAULT, next.path);
-  void Storage.setItem(LAST_PAGE, next.page.id);
+  pageId.set(next.page.id ?? null);
+  if (next.page.id) void Storage.setItem(LAST_PAGE, next.page.id);
+}
+
+/** 없던 Page에 내용이 생겨 만들어졌으면 알아챈다. */
+export function noticeCreated() {
+  const id = workspace()!.vault.pageId();
+  if (!id || id === pageId()) return;
+  pageId.set(id);
+  changed();
+  void Storage.setItem(LAST_PAGE, id);
 }
 
 /** 마지막으로 보던 것을 연다. */
@@ -42,11 +54,15 @@ export async function openLast() {
   show({ name: vaultName(path), path, vault, page: vault.openPage(await Storage.getItem(LAST_PAGE)) });
 }
 
-export function openPage(id: string) {
+function open(find: (vault: Vault) => OpenPage) {
   const now = workspace()!;
   notice.set("");
-  show({ ...now, page: now.vault.openPage(id) });
+  show({ ...now, page: find(now.vault) });
 }
+
+export const openPage = (id: string) => open((vault) => vault.openPage(id));
+/** 이름으로 연다. 없는 Page면 내용을 처음 쓸 때 만들어진다. */
+export const openNamed = (name: string) => open((vault) => vault.openNamed(name));
 
 /** `action`이 할 수 없는 일이면 그 이유를 돌려준다. */
 export function attempt(action: () => void): string | null {

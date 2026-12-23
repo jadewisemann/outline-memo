@@ -2,7 +2,7 @@ import { computed } from "nsh";
 import type { Place, SidebarRow } from "outline-core";
 import { matching } from "./settingsScreen";
 import { ask, notice, openPalette } from "./ui";
-import { attempt, changed, openPage, revision, sidebarAt, workspace } from "./workspace";
+import { attempt, changed, openPage, pageId, revision, sidebarAt, workspace } from "./workspace";
 
 const ROOT = "root";
 
@@ -13,7 +13,7 @@ export const rows = computed(() => {
 
 export const cursor = computed(() => {
   const found = rows().findIndex((row) => row.key === sidebarAt());
-  return found >= 0 ? found : rows().findIndex((row) => row.id === workspace()?.page.id);
+  return found >= 0 ? found : rows().findIndex((row) => row.id === pageId());
 });
 export const current = (): SidebarRow | undefined => rows()[cursor()];
 
@@ -78,8 +78,9 @@ export const rename = ({ kind, id, name }: Pick<SidebarRow, "kind" | "id" | "nam
     value: name,
     submit: (next) =>
       attempt(() => {
-        vault().rename(kind, id, next);
-        changed();
+        // 지금 Page의 링크도 바뀌었으면 편집기를 새 내용으로 다시 연다.
+        if (vault().rename(kind, id, next)) openPage(pageId()!);
+        else changed();
       }),
   });
 
