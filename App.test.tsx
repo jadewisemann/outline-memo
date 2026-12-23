@@ -111,11 +111,7 @@ test("줄바꿈으로 끝나는 글을 붙여 넣어도 내용이 남는다", as
 
 test("실행 취소로 돌아온 줄바꿈은 새 Block으로 바꾸지 않는다", async () => {
   const { app, path } = await openWith("- 가\n  나");
-  await app.keyboard.press("left");
-  await app.keyboard.press("backspace"); // 들여쓴 두 칸
-  await app.keyboard.press("left");
-  await app.keyboard.press("right");
-  await app.keyboard.press("backspace");
+  for (const key of ["left", "shift+left", "shift+left", "backspace", "backspace"]) await app.keyboard.press(key);
   expect(lines(app)).toEqual(["- 가나"]);
   await app.keyboard.press("mod+z");
   expect(lines(app)).toEqual(["- 가", "나"]);
@@ -307,6 +303,18 @@ test("고른 Block을 잘라 다른 곳에 붙인다", async () => {
   expect(saved(path)).toBe(after.join("\n"));
   await press(app, "mod+z", "mod+z");
   expect(lines(app)).toEqual(["- 가", "- 다", "  - 라"]);
+});
+
+test("Block 맨 앞에서 Backspace를 누르면 앞 Block과 합쳐진다", async () => {
+  const { app, path } = await openWith("- 가\n- 나");
+  await press(app, "left", "backspace");
+  expect(lines(app)).toEqual(["- 가나"]);
+  await press(app, "mod+z");
+  expect(lines(app)).toEqual(["- 가", "- 나"]);
+  await press(app, "up", "cmd+left", "right", "right", "backspace");
+  expect(lines(app)).toEqual(["- 가", "- 나"]); // 첫 Block 앞에는 합칠 것이 없다
+  await press(app, "right", "backspace", "backspace");
+  expect(saved(path)).toBe("- \n- 나");
 });
 
 test("한 줄짜리 글은 커서 자리에 붙는다", async () => {

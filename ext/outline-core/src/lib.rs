@@ -33,6 +33,7 @@ pub enum BlockCommand {
     MoveUp,
     MoveDown,
     Delete,
+    Join,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, JsObject)]
@@ -170,7 +171,7 @@ impl Vault {
         selections: Vec<Selection>,
     ) -> Result<Option<Change>, String> {
         let folded = self.folded()?;
-        let selections = positions(&selections);
+        let selections = self.positions(&selections);
         let change = match (command, self.picks.last()) {
             // 고른 Block을 지우지 않고 그 아래에 새 Block을 만든다.
             (BlockCommand::NewBlock | BlockCommand::LineBreak, Some(_)) => {
@@ -192,7 +193,7 @@ impl Vault {
         if !self.picks.is_empty() && self.picked_selections() == selections {
             return None;
         }
-        self.picks = command::pick(&self.text, &positions(&selections)).unwrap_or_default();
+        self.picks = command::pick(&self.text, &self.positions(&selections)).unwrap_or_default();
         let picked = self.picked_selections();
         (!self.picks.is_empty() && picked != selections).then_some(picked)
     }
@@ -205,6 +206,11 @@ impl Vault {
         let folded = self.folded()?;
         self.picks = command::extend(&self.text, &self.picks, down, &folded);
         Ok(Some(self.picked_selections()))
+    }
+
+    /// 커서 하나가 Block이나 줄의 맨 앞에 있는지.
+    pub fn at_start(&self, selections: Vec<Selection>) -> bool {
+        command::at_start(&self.text, &self.positions(&selections))
     }
 
     /// Block Selection으로 고른 것.
@@ -223,7 +229,7 @@ impl Vault {
 
     /// `pasted`를 붙인다. 편집기에 맡길 글이면 `null`.
     pub fn paste(&mut self, pasted: String, selections: Vec<Selection>) -> Result<Option<Change>, String> {
-        match command::paste(&self.text, &positions(&selections), &pasted, !self.picks.is_empty()) {
+        match command::paste(&self.text, &self.positions(&selections), &pasted, !self.picks.is_empty()) {
             Some(change) => self.apply(change).map(Some),
             None => Ok(None),
         }
@@ -241,7 +247,8 @@ impl Vault {
 
     /// `selection`이 있는 Block의 자식을 접거나 펼친다. 바뀌었으면 `true`.
     pub fn fold(&mut self, selection: Selection, folded: bool) -> Result<bool, String> {
-        let changed = self.outline()?.fold(selection.head.line as usize, folded);
+        let line = self.positions(&[selection])[0].head.line;
+        let changed = self.outline()?.fold(line, folded);
         if changed {
             self.write()?;
         }
@@ -331,6 +338,11 @@ impl Vault {
         Ok(Change { edits: change.edits.into_iter().map(Into::into).collect(), selections, undo: false })
     }
 
+    fn positions(&self, selections: &[Selection]) -> Vec<command::Selection> {
+        let selections: Vec<command::Selection> = selections.iter().map(|s| (*s).into()).collect();
+        command::clamp(&self.text, &selections)
+    }
+
     fn picked_selections(&self) -> Vec<Selection> {
         command::picked(&self.text, &self.picks).into_iter().map(Into::into).collect()
     }
@@ -373,10 +385,6 @@ fn caret(at: command::Position) -> Selection {
     Selection { anchor: at.into(), head: at.into() }
 }
 
-fn positions(selections: &[Selection]) -> Vec<command::Selection> {
-    selections.iter().map(|s| (*s).into()).collect()
-}
-
 fn message(error: rusqlite::Error) -> String {
     error.to_string()
 }
@@ -391,6 +399,7 @@ impl From<BlockCommand> for command::Command {
             BlockCommand::MoveUp => Self::MoveUp,
             BlockCommand::MoveDown => Self::MoveDown,
             BlockCommand::Delete => Self::Delete,
+            BlockCommand::Join => Self::Join,
         }
     }
 }

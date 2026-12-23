@@ -13,6 +13,8 @@ export function PageEditor(props: { vault: Vault; page: OpenPage }) {
   const foldRanges = signal<EditorFoldRange[]>([]);
   /** Block Selection으로 고른 줄의 배경. */
   const picked = signal<EditorDecoration[]>([]);
+  /** 상태에 따라 등록하는 키가 달라진다. 보통은 편집기의 키를 그대로 둔다. */
+  let mode: "text" | "start" | "blocks" = "text";
 
   const apply = (change: Change) => {
     if (change.undo) editor.run("undo");
@@ -61,17 +63,23 @@ export function PageEditor(props: { vault: Vault; page: OpenPage }) {
     }
     show();
   };
-  const show = () => {
+  /** `fresh`가 아니면 선택이 아직 옛 텍스트의 것이다. */
+  const show = (fresh = true) => {
     const { lines } = props.vault.picked();
-    if (lines.length === 0 && picked().length === 0) return;
-    const was = picked().length > 0;
-    picked.set(
-      lines.map(({ first, last }) => ({
-        range: { start: { line: first, column: 0 }, end: { line: last, column: 1 } },
-        lineClass: "bg-primary/20",
-      })),
-    );
-    if (was !== lines.length > 0) bind();
+    if (lines.length > 0 || picked().length > 0) {
+      picked.set(
+        lines.map(({ first, last }) => ({
+          range: { start: { line: first, column: 0 }, end: { line: last, column: 1 } },
+          lineClass: "bg-primary/20",
+        })),
+      );
+    }
+    let next: typeof mode = lines.length > 0 ? "blocks" : "text";
+    if (next === "text" && (fresh ? props.vault.atStart(selections) : mode === "start")) next = "start";
+    if (next !== mode) {
+      mode = next;
+      bind();
+    }
   };
   const extend = (down: boolean) => () => {
     const next = props.vault.extend(down);
@@ -112,7 +120,8 @@ export function PageEditor(props: { vault: Vault; page: OpenPage }) {
         "mod+v": paste,
         "mod+z": travel("undo"),
         "mod+shift+z": travel("redo"),
-        ...(picked().length > 0 && {
+        ...(mode === "start" && { backspace: block("join") }),
+        ...(mode === "blocks" && {
           backspace: block("delete"),
           delete: block("delete"),
           "mod+c": copy,
@@ -132,7 +141,7 @@ export function PageEditor(props: { vault: Vault; page: OpenPage }) {
     const change = props.vault.edit(text, history > 0);
     if (change) return apply(change);
     refold();
-    show();
+    show(false);
   };
 
   return (

@@ -60,6 +60,24 @@ pub enum Command {
     MoveDown,
     /// 선택이 닿은 Block을 자식과 함께 지운다.
     Delete,
+    /// 맨 앞에 있는 커서의 줄을 앞줄에 잇는다.
+    Join,
+}
+
+/// 텍스트 안에 들도록 옮긴 선택. 편집기의 선택은 텍스트보다 늦게 알려질 수 있다.
+pub fn clamp(text: &str, selections: &[Selection]) -> Vec<Selection> {
+    let lines: Vec<&str> = text.split('\n').collect();
+    let inside = |p: Position| {
+        let line = p.line.min(lines.len() - 1);
+        Position { line, column: p.column.min(utf16(lines[line])) }
+    };
+    selections.iter().map(|s| s.map(inside)).collect()
+}
+
+/// 커서 하나가 내용의 맨 앞에 있는지. 여기서 지우면 `- `가 지워진다.
+pub fn at_start(text: &str, selections: &[Selection]) -> bool {
+    let page = Page::new(text, &[]);
+    matches!(selections, [s] if s.anchor == s.head && s.head.column <= page.text_column(s.head.line))
 }
 
 /// `text`의 `selections`에서 `command`를 실행한다. 할 일이 없으면 `None`.
@@ -67,6 +85,8 @@ pub enum Command {
 pub fn run(command: Command, text: &str, selections: &[Selection], folded: &[usize]) -> Option<Change> {
     let page = Page::new(text, folded);
     match (command, selections) {
+        (Command::Join, _) if !at_start(text, selections) => None,
+        (Command::Join, _) => page.join(selections[0].head.line),
         (Command::Delete, _) => Some(page.delete(&page.groups(selections, false))),
         (Command::NewBlock | Command::LineBreak, [one]) => Some(page.split_at(command, *one)),
         (Command::NewBlock | Command::LineBreak, _) => Some(split_each(command, text, selections, folded)),
@@ -477,6 +497,24 @@ impl<'a> Page<'a> {
         let (first, touched) = (pick.anchor.min(pick.head), pick.anchor.max(pick.head));
         let depth = self.blocks[first..=touched].iter().map(|b| b.depth).min().unwrap_or(0);
         (first, self.subtree_end(touched, depth))
+    }
+
+    /// `line`을 앞줄에 잇는다. 새 Block의 첫 줄이면 앞 Block과 합치고, 자식은 제 깊이에 남는다.
+    fn join(&self, line: usize) -> Option<Change> {
+        let start = self.end_of(line.checked_sub(1)?);
+        let end = Position { line, column: self.text_column(line) };
+        let mut order: Vec<Option<usize>> = (0..self.blocks.len()).map(Some).collect();
+        let block = self.block_at(line);
+        if self.blocks[block].first == line {
+            // 앞 Block이 비어 있었으면 내용이 있던 쪽이 남는다.
+            let gone = if self.blocks[block - 1].text.is_empty() { block - 1 } else { block };
+            order.remove(gone);
+        }
+        Some(Change {
+            edits: vec![Edit { start, end, text: String::new() }],
+            selections: vec![Selection::caret(start.line, start.column)],
+            order: Some(order),
+        })
     }
 
     fn delete(&self, groups: &[Group]) -> Change {
@@ -927,6 +965,21 @@ mod tests {
         let change = run(Delete, &text, &selections, &[]).unwrap();
         assert_eq!(apply(&text, &change.edits), "- 다");
         assert_eq!(change.order, Some(vec![Some(2)]));
+    }
+
+    #[test]
+    fn a_line_joins_the_one_above() {
+        check(Join, "- 가\n- |나\n  - 다", "- 가|나\n  - 다");
+        check(Join, "- 가\n  |둘째\n- 나", "- 가|둘째\n- 나");
+        check(Join, "- 가\n  - 나\n- |", "- 가\n  - 나|");
+        nothing(Join, "- |가");
+        nothing(Join, "- 가\n- 나|");
+        let order = |text: &str| {
+            let (text, selection) = marked(text);
+            run(Join, &text, &[selection], &[]).unwrap().order.unwrap()
+        };
+        assert_eq!(order("- 가\n- |나"), [Some(0)]);
+        assert_eq!(order("- \n- |나"), [Some(1)]);
     }
 
     #[test]
