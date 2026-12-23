@@ -205,7 +205,9 @@ pub fn wrap(text: &str, selections: &[Selection], mark: &str) -> Change {
         let (first, last) = (page.lines[start.line], page.lines[end.line]);
         let before = &first[..byte_column(first, start.column)];
         let after = &last[byte_column(last, end.column)..];
-        let wrapped = start != end && before.ends_with(mark) && after.starts_with(mark);
+        // 앞의 선택을 풀면서 지운 기호는 이 선택의 것이 아니다.
+        let used = edits.last().is_some_and(|e: &Edit| e.end.line == start.line && e.end.column + width > start.column);
+        let wrapped = start != end && !used && before.ends_with(mark) && after.starts_with(mark);
         let mut edit = |start, end, text: &str| edits.push(Edit { start, end, text: text.to_owned() });
         let step = if wrapped {
             edit(Position { column: start.column - width, ..start }, start, "");
@@ -1082,6 +1084,16 @@ mod tests {
         check("- 가 «나|\n- «다|", "- 가 **«나|**\n- **«다|**");
         check("- 가 **«나|** «라|", "- 가 «나| **«라|**");
         check("- 가«|", "- 가**«|**");
+    }
+
+    #[test]
+    fn a_mark_between_two_selections_is_removed_once() {
+        let (text, selections) = many("- _«a|_«a|_");
+        let change = wrap(&text, &selections, "_");
+        // 앞의 것은 풀리고, 가운데 기호를 잃은 뒤의 것은 다시 감싼다.
+        assert_eq!(apply(&text, &change.edits), "- a_a__");
+        let columns: Vec<_> = change.selections.iter().map(|s| (s.anchor.column, s.head.column)).collect();
+        assert_eq!(columns, [(2, 3), (4, 5)]);
     }
 
     #[test]
