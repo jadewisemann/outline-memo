@@ -779,6 +779,28 @@ test("Page를 문단처럼 이어서 읽는다", async () => {
   expect(ids()).toEqual(before);
 });
 
+test("폴더로 내보낸 것을 다른 Vault로 가져온다", async () => {
+  const { app, path } = await openWith("- 하나\n  - [[메모]]");
+  await make(app, "folder", "일");
+  await make(app, "page", "메모");
+  await app.type("id:page", "글");
+  const folder = path.replace(/^.*\/(.*)\.db$/, "/tmp/outline-memo-tests/$1");
+  await press(app, "mod+k");
+  await choose(app, "switcher", ">내보내기");
+  await answer(app, folder);
+  expect(app.shows("text:Page 2개를 내보냄")).toBe(true);
+
+  const other = await openWith("- 원래 글");
+  await press(other.app, "mod+k");
+  await choose(other.app, "switcher", ">가져오기");
+  await answer(other.app, folder);
+  expect(side(other.app)).toEqual(["시작", "▾ 일", "  메모", "시작 (2)"]);
+  expect(lines(other.app)).toEqual(["- 원래 글"]);
+  await press(other.app, "mod+k");
+  await choose(other.app, "switcher", "시작 (2)");
+  expect(lines(other.app)).toEqual(["- 하나", "  - [[메모]]"]);
+});
+
 test("앱을 다시 열면 마지막 Vault와 Page, 내용이 그대로 열린다", async () => {
   const path = newVault();
   const app = await openVault(path);

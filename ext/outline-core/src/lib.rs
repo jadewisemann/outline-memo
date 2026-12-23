@@ -6,6 +6,7 @@ mod highlight;
 mod outline;
 mod settings;
 mod syntax;
+mod transfer;
 mod tree;
 mod vault;
 
@@ -599,6 +600,16 @@ impl Vault {
             .map(Into::into)
             .collect();
         Document { spans, caret: document.place(caret.into()).into(), text: document.text }
+    }
+
+    /// 모든 Page를 빈 폴더에 `.md` 파일로 내보내고 그 수를 돌려준다.
+    pub fn export_to(&mut self, folder: String) -> Result<u32, String> {
+        transfer::export(&mut self.vault, &folder).map(|n| n as u32).map_err(message)
+    }
+
+    /// 폴더의 `.md` 파일을 Page로 가져오고 그 수를 돌려준다.
+    pub fn import_from(&mut self, folder: String) -> Result<u32, String> {
+        transfer::import(&mut self.vault, &folder).map(|n| n as u32).map_err(message)
     }
 
     /// Plugin이 `target`(Page의 ID)에 적어 둔 값.

@@ -220,6 +220,19 @@ fn push_folders(
     Ok(())
 }
 
+/// 루트에서부터 이름이 `path`인 Folder. 없는 것은 만든다.
+pub fn folder_at(db: &Connection, path: &[String]) -> Outcome<String> {
+    let mut at = ROOT.to_owned();
+    for name in path {
+        let found = items(db, &at)?.into_iter().find(|i| i.kind == Kind::Folder && i.name == *name);
+        at = match found {
+            Some(folder) => folder.target,
+            None => create_folder(db, name, &Place { folder: at, section: None })?,
+        };
+    }
+    Ok(at)
+}
+
 /// `page`가 든 Folder. 루트는 넣지 않는다.
 pub fn folders_of(db: &Connection, page: &str) -> Result<Vec<String>> {
     db.prepare_cached("SELECT folder_id FROM item WHERE page_id = ?1 AND folder_id <> ?2")?

@@ -234,12 +234,20 @@ impl Vault {
             .optional()
     }
 
+    /// 여러 일을 모두 하거나 하나도 하지 않는다.
+    pub fn together<T>(&mut self, action: impl FnOnce(&mut Self) -> Outcome<T>) -> Outcome<T> {
+        self.db.execute_batch("BEGIN IMMEDIATE")?;
+        let done = action(self);
+        self.db.execute_batch(if done.is_ok() { "COMMIT" } else { "ROLLBACK" })?;
+        done
+    }
+
     /// Folder 트리를 한꺼번에 읽거나 고친다. 실패하면 아무것도 바뀌지 않는다.
     pub fn tree<T, E: From<rusqlite::Error>>(
         &mut self,
         action: impl FnOnce(&Connection) -> std::result::Result<T, E>,
     ) -> std::result::Result<T, E> {
-        let tx = self.db.transaction()?;
+        let tx = self.db.savepoint()?;
         let done = action(&tx)?;
         tx.commit()?;
         Ok(done)
@@ -439,7 +447,7 @@ impl Vault {
 
     /// `page`의 Block을 `outline`대로 맞춘다. 바뀐 것만 쓴다.
     pub fn save(&mut self, page: &str, outline: &Outline) -> Result<()> {
-        let tx = self.db.transaction()?;
+        let tx = self.db.savepoint()?;
         {
             let mut select = tx.prepare_cached(
                 "SELECT id, parent_id, position, text, folded FROM block WHERE page_id = ?1",
