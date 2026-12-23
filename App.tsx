@@ -20,6 +20,9 @@ const failure = signal<string | null>(null);
 async function start() {
   openSettings((await Storage.getItem(SETTINGS)) ?? Settings.defaultPath(), applyTheme);
   await openLast();
+  setInterval(() => {
+    for (const { tick } of active()) tick?.();
+  }, 1000);
 }
 
 function Page() {

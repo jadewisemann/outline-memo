@@ -400,6 +400,16 @@ impl Vault {
         })
     }
 
+    /// `name`이라는 Page가 없으면, 루트에서부터 이름이 `folders`인 Folder 안에 만든다.
+    pub fn create_page_in(&mut self, name: String, folders: Vec<String>) -> Result<(), String> {
+        if self.vault.page_named(&name).map_err(message)?.is_some() {
+            return Ok(());
+        }
+        let folder = self.tree(|db| tree::folder_at(db, &folders))?;
+        self.vault.create_page(&name, &tree::Place { folder, section: None }).map_err(message)?;
+        Ok(())
+    }
+
     /// Folder를 만들고 그 ID를 돌려준다.
     pub fn create_folder(&mut self, name: String, place: Place) -> Result<String, String> {
         self.tree(|db| tree::create_folder(db, &name, &place.into()))

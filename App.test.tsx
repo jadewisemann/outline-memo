@@ -801,6 +801,22 @@ test("폴더로 내보낸 것을 다른 Vault로 가져온다", async () => {
   expect(lines(other.app)).toEqual(["- 하나", "  - [[메모]]"]);
 });
 
+test("저널을 켜면 날마다 그날의 Journal Page가 생긴다", async () => {
+  const { app, path } = await openWith("- 가");
+  await app.clock?.setSystemTime(new Date(2026, 11, 23, 23, 59, 0).getTime());
+  await app.clock?.runFor(2000);
+  expect(side(app)).toEqual(["시작"]); // 처음에는 꺼져 있다
+  await configure(app, path, ["plugins", "journal"], true);
+  await app.clock?.runFor(1000);
+  expect(side(app)).toEqual(["시작", "▾ 저널", "  2026-12-23"]);
+  await app.clock?.runFor(60_000);
+  expect(side(app)).toEqual(["시작", "▾ 저널", "  2026-12-23", "  2026-12-24"]);
+  expect(lines(app)).toEqual(["- 가"]); // 쓰던 Page를 바꾸지 않는다
+  await press(app, "mod+j");
+  await app.type("id:page", "오늘");
+  expect(new Vault(path).openNamed("2026-12-24").text).toBe("- 오늘");
+});
+
 test("앱을 다시 열면 마지막 Vault와 Page, 내용이 그대로 열린다", async () => {
   const path = newVault();
   const app = await openVault(path);
