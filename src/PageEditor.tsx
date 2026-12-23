@@ -6,6 +6,7 @@ import { bindKeys, keyTable, type PageContext, type PageMode } from "./commands"
 import { reserved } from "./keys";
 import { active } from "./plugins";
 import { decorate, theme } from "./theme";
+import { caret, pickedBlocks } from "./status";
 import { returnFocusTo } from "./ui";
 
 /** 화면 위아래로 미리 꾸며 두는 줄의 수. */
@@ -81,11 +82,13 @@ export function PageEditor(props: { vault: Vault; page: OpenPage }) {
       editor.setSelections(next);
       selections = next;
     }
+    caret.set(selections[selections.length - 1].head);
     show();
   };
   /** `fresh`가 아니면 선택이 아직 옛 텍스트의 것이다. */
   const show = (fresh = true) => {
-    const { lines } = props.vault.picked();
+    const { lines, blocks } = props.vault.picked();
+    pickedBlocks.set(blocks);
     if (lines.length > 0 || picked().length > 0) {
       picked.set(
         lines.map(({ first, last }) => ({
@@ -154,7 +157,8 @@ export function PageEditor(props: { vault: Vault; page: OpenPage }) {
       foldRanges={foldRanges()}
       decorations={decorations()}
       fontSize={theme().fontSize}
-      lineHeight={theme().lineHeight}
+      lineHeight={Math.round(theme().fontSize * theme().lineHeight)}
+      fontFamily={theme().fontFamily}
       indentGuides={false}
       activeLine={false}
       tabSize={2}

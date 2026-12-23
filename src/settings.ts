@@ -41,8 +41,12 @@ export function change(keys: string[], value?: unknown) {
   read();
 }
 
+/** `keys`가 가리키는 값. 없으면 `undefined`. */
+export const setting = (keys: string[]): unknown =>
+  keys.reduce<unknown>((value, key) => (value && typeof value === "object" ? (value as Values)[key] : undefined), values());
+
 const section = (name: string): Values => {
-  const value = values()[name];
+  const value = setting([name]);
   return value && typeof value === "object" ? (value as Values) : {};
 };
 

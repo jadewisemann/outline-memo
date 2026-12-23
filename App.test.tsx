@@ -426,6 +426,40 @@ test("설정 값 하나가 잘못되면 그 값만 기본값으로 쓰고 이유
   expect(saved(path)).toBe("- 가\n- 나");
 });
 
+test("상태 표시줄에 Vault, Page, 커서 자리, 고른 Block 수가 보인다", async () => {
+  const { app, path } = await openWith("- 가\n- 나");
+  const status = () => app.texts().slice(app.texts().lastIndexOf(path.replace(/^.*\/|\.db$/g, "")) + 1);
+  expect(status().slice(1, 3)).toEqual(["2:4", ""]);
+  await press(app, "shift+up");
+  expect(status()[2]).toBe("Block 2개");
+});
+
+test("Theme 항목을 바꾸면 바로 보이고, 새 Theme으로 저장해 바꿔 끼운다", async () => {
+  const { app, path } = await openWith("- 가");
+  const size = () => app.spanStyle("text:가").fontSize;
+  expect(app.spanStyle("text:가").fontFamily).toBe("Menlo");
+  await press(app, "mod+,");
+  await choose(app, "settings", "새 Theme");
+  await app.type("id:prompt", "큰 글자");
+  await press(app, "enter");
+  await app.clear("id:settings-query");
+  await choose(app, "settings", "글자 크기");
+  await press(app, "mod+a");
+  await app.type("id:prompt", "100");
+  await press(app, "enter");
+  expect(app.shows("text:/8부터 40까지/")).toBe(true);
+  expect(size()).toBe(14);
+  await press(app, "mod+a");
+  await app.type("id:prompt", "20");
+  await press(app, "enter");
+  expect(size()).toBe(20);
+  await app.clear("id:settings-query");
+  await choose(app, "settings", "TUI");
+  expect(size()).toBe(14);
+  await configure(app, path, ["theme"], "큰 글자");
+  expect(size()).toBe(20);
+});
+
 test("앱을 다시 열면 마지막 Vault와 Page, 내용이 그대로 열린다", async () => {
   const path = newVault();
   const app = await openVault(path);

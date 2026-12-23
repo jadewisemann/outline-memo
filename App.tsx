@@ -4,9 +4,10 @@ import { type OpenPage, Settings, Vault } from "outline-core";
 import { appCommands } from "./src/appCommands";
 import { bindKeys, keyTable } from "./src/commands";
 import { PageEditor } from "./src/PageEditor";
-import { openSettings, problems } from "./src/settings";
+import { openSettings } from "./src/settings";
+import { StatusBar } from "./src/status";
 import { applyTheme } from "./src/theme";
-import { Asking, busy, notice, Palettes } from "./src/ui";
+import { Asking, busy, Palettes } from "./src/ui";
 
 // 마지막으로 보던 Vault와 Page. 메모와 섞이지 않게 Vault 밖에 둔다.
 const LAST_VAULT = "lastVault";
@@ -37,15 +38,6 @@ function Page() {
 /** Vault의 이름은 확장자를 뺀 파일 이름이다. */
 const vaultName = (path: string) => path.replace(/^.*\/|\.db$/g, "");
 
-function StatusBar() {
-  return (
-    <View class="flex-row gap-4 border-t border-border px-3">
-      <Text class="text-foreground">{vaultName(opened()?.path ?? "")}</Text>
-      <Text class="flex-1 truncate text-destructive">{notice() || problems()[0] || ""}</Text>
-    </View>
-  );
-}
-
 function App() {
   effect(() => {
     if (!busy()) return bindKeys(keyTable(appCommands, undefined));
@@ -54,10 +46,10 @@ function App() {
     const error = failure();
     if (error) return <Text class="p-4 text-destructive">{`Vault를 열지 못했습니다: ${error}`}</Text>;
     return (
-      <View class="flex-1 bg-background">
+      <View class="flex-1 bg-background font-mono">
         <Page />
         <Asking />
-        <StatusBar />
+        <StatusBar vault={vaultName(opened()?.path ?? "")} page={opened()?.page.name ?? ""} />
         <Palettes />
       </View>
     );
