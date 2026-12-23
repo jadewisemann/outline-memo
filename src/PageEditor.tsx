@@ -177,6 +177,10 @@ export function PageEditor(props: { vault: Vault; page: OpenPage }) {
       onBlur={() => focused.set(false)}
       onSelectionChange={(event) => {
         selections = event.selections;
+        if (selections.length > 1 && !active().some(({ manyCarets }) => manyCarets)) {
+          selections = selections.slice(-1);
+          editor.setSelections(selections);
+        }
         // 실행 취소한 텍스트를 아직 저장하지 않았으면 저장한 뒤에 본다.
         if (history === 0) look();
       }}

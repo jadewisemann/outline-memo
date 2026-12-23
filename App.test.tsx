@@ -10,7 +10,7 @@ const settingsOf = (vault: string) => vault.replace(/\.db$/, ".toml");
 
 async function openVault(lastVault: string, lastPage?: string) {
   const storage: Record<string, string> = { lastVault, settings: settingsOf(lastVault), ...(lastPage && { lastPage }) };
-  const app = await open("./App.tsx", { storage, clock: {} });
+  const app = await open("./App.tsx", { platform: "macos", storage, clock: {} });
   await app.setViewport(1280, 800);
   await app.waitFor("id:page");
   await app.keyboard.press("cmd+right");
@@ -719,6 +719,46 @@ test("일반 링크를 키로 연다", async () => {
   expect(lines(app)[0]).toBe("- [글](example.com/a)");
 });
 
+/** `Alt`를 누른 채 그 줄을 마우스로 누른다. */
+async function altClick(app: App, line: string) {
+  await app.keyboard.down("alt");
+  await app.press(`text:${line}`);
+  await app.keyboard.up("alt");
+}
+
+test("Cmd+D로 다른 Block의 같은 단어까지 고르고 함께 고친다", async () => {
+  const { app, path } = await openWith("- apple\n- pear\n- apple");
+  await press(app, "mod+d", "mod+d");
+  await app.type("id:page", "fig");
+  expect(saved(path)).toBe("- fig\n- pear\n- fig");
+  await press(app, "enter");
+  expect(saved(path)).toBe("- fig\n- \n- pear\n- fig\n- ");
+  await press(app, "mod+z", "mod+z");
+  expect(lines(app)[1]).toBe("- pear");
+});
+
+test("Alt+클릭으로 여러 Block에 커서를 두고, 경계를 넘으면 모두 Block Selection이 된다", async () => {
+  const { app, path } = await openWith("- 가\n- 나\n- 다\n- 라\n- 마");
+  await press(app, "up", "up", "up", "up");
+  await altClick(app, "- 라");
+  await app.type("id:page", "!");
+  expect(lines(app).filter((line) => line.includes("!")).length).toBe(2);
+  await press(app, "shift+down");
+  await press(app, "tab");
+  expect(lines(app).map((line) => line.replace("!", ""))).toEqual(["- 가", "- 나", "- 다", "  - 라", "  - 마"]); // 맨 앞의 묶음은 들어갈 곳이 없다
+  await press(app, "backspace");
+  expect(saved(path).split("\n").length).toBe(1);
+});
+
+test("멀티 커서를 끄면 커서가 늘어나지 않는다", async () => {
+  const { app, path } = await openWith("- 하나\n- 가\n- 가");
+  await configure(app, path, ["plugins", "multi_cursor"], false);
+  await press(app, "mod+d", "mod+d");
+  await altClick(app, "- 하나");
+  await app.type("id:page", "!");
+  expect(lines(app).filter((line) => line.includes("!")).length).toBe(1);
+});
+
 test("앱을 다시 열면 마지막 Vault와 Page, 내용이 그대로 열린다", async () => {
   const path = newVault();
   const app = await openVault(path);
@@ -731,6 +771,6 @@ test("앱을 다시 열면 마지막 Vault와 Page, 내용이 그대로 열린�
 });
 
 test("Vault를 열 수 없으면 이유를 보여 준다", async () => {
-  const app = await open("./App.tsx", { storage: { lastVault: "App.tsx", settings: settingsOf(newVault()) } });
+  const app = await open("./App.tsx", { platform: "macos", storage: { lastVault: "App.tsx", settings: settingsOf(newVault()) } });
   await app.waitFor("text:/Vault를 열지 못했습니다/");
 });

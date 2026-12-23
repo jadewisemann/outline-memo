@@ -7,6 +7,7 @@ import { backlink } from "./backlink";
 import { codeBlock } from "./codeBlock";
 import { link } from "./link";
 import { markdown } from "./markdown";
+import { multiCursor } from "./multiCursor";
 import { pageLink } from "./pageLink";
 import { search } from "./search";
 import { task } from "./task";
@@ -24,6 +25,8 @@ export interface Plugin {
   syntax?: Syntax;
   /** 편집기에 포커스가 있을 때 쓰는 명령. */
   commands?: PageCommand[];
+  /** 켜면 커서를 여러 개 둘 수 있다. */
+  manyCarets?: boolean;
   /** 어디에 포커스가 있든 쓰는 명령. */
   appCommands?: Command[];
   /** 빠른 전환 창에서 `prefix`로 시작하는 글을 쓰면 대신 찾는다. */
@@ -32,6 +35,6 @@ export interface Plugin {
   panel?: () => JSX.Element;
 }
 
-export const plugins: Plugin[] = [markdown, task, codeBlock, link, pageLink, backlink, search];
+export const plugins: Plugin[] = [markdown, task, codeBlock, link, pageLink, backlink, search, multiCursor];
 
 export const active = () => plugins.filter(pluginOn);
