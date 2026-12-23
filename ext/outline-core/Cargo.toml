@@ -9,6 +9,9 @@ publish = false
 [dependencies]
 nsh-core = "0.10.1"
 rusqlite = { version = "0.44", features = ["bundled"] }
+serde_json = "1"
+toml = "0.8"
+toml_edit = "0.22"
 uuid = { version = "1", features = ["v7"] }
 
 [dev-dependencies]

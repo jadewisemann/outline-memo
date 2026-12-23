@@ -1,20 +1,40 @@
-import { Clipboard, cleanup, keymap, signal } from "nsh";
+import { cleanup, computed, effect, signal } from "nsh";
 import { Editor, type EditorDecoration, type EditorFoldRange, type EditorRef, type EditorSelection } from "nsh/base";
-import type { BlockCommand, Change, OpenPage, Vault } from "outline-core";
+import type { Change, OpenPage, Vault } from "outline-core";
+import { blockCommands } from "./blocks";
+import { bindKeys, keyTable, type PageContext, type PageMode } from "./commands";
+import { active } from "./plugins";
+import { decorate, theme } from "./theme";
+
+/** 화면 위아래로 미리 꾸며 두는 줄의 수. */
+const MARGIN = 100;
 
 /** Page 하나를 편집기 하나로 보여 준다(ADR 0002). */
 export function PageEditor(props: { vault: Vault; page: OpenPage }) {
   let editor!: EditorRef;
   let selections: EditorSelection[] = [{ anchor: { line: 0, column: 0 }, head: { line: 0, column: 0 } }];
-  let unbind: (() => void) | undefined;
-  let focused = false;
   // 결과를 기다리는 실행 취소와 다시 실행의 수.
   let history = 0;
   const foldRanges = signal<EditorFoldRange[]>([]);
   /** Block Selection으로 고른 줄의 배경. */
   const picked = signal<EditorDecoration[]>([]);
-  /** 상태에 따라 등록하는 키가 달라진다. 보통은 편집기의 키를 그대로 둔다. */
-  let mode: "text" | "start" | "blocks" = "text";
+  /** 화면에 보이는 줄. 조금 스크롤할 때마다 다시 꾸미지 않도록 넉넉하게 잡는다. */
+  const shown = signal({ first: 0, last: 2 * MARGIN }, { equals: (a, b) => a.first === b.first && a.last === b.last });
+  const scrolled = async () => {
+    const { start, end } = await editor.visibleRange();
+    const round = (line: number) => Math.floor(line / MARGIN) * MARGIN;
+    shown.set({ first: Math.max(0, round(start.line) - MARGIN), last: round(end.line) + 2 * MARGIN });
+  };
+  /** Core의 텍스트가 바뀔 때마다 는다. */
+  const revision = signal(0);
+  const changed = () => revision.update((n) => n + 1);
+  const spans = computed(() => {
+    revision();
+    return props.vault.spans(active().flatMap(({ syntax }) => syntax ?? []), shown());
+  });
+  const decorations = computed(() => [...spans().map(decorate), ...picked()]);
+  const focused = signal(false);
+  const mode = signal<PageMode>("text");
 
   const apply = (change: Change) => {
     if (change.undo) editor.run("undo");
@@ -23,13 +43,14 @@ export function PageEditor(props: { vault: Vault; page: OpenPage }) {
     selections = change.selections;
     refold();
     show();
+    changed();
   };
   const refold = () => {
     const { ranges, folded } = props.vault.folding();
     if (ranges) foldRanges.set(ranges);
     editor.setFolds(folded);
   };
-  const fold = (folded: boolean) => () => {
+  const fold = (folded: boolean) => {
     if (props.vault.fold(selections[selections.length - 1], folded)) refold();
   };
   // 접기는 표시를 누르거나 커서가 접힌 곳으로 들어가도 바뀐다. 편집 때문에 잠깐 풀렸다가
@@ -38,15 +59,12 @@ export function PageEditor(props: { vault: Vault; page: OpenPage }) {
     const text = await editor.value();
     props.vault.refolded(text, await editor.folds());
   };
-  const block = (command: BlockCommand) => () => {
-    const change = props.vault.run(command, selections);
-    if (change) apply(change);
-  };
-  const travel = (command: "undo" | "redo") => async () => {
+  const travel = async (command: "undo" | "redo") => {
     history++;
     editor.run(command);
     props.vault.sync(await editor.value());
     refold();
+    changed();
     selections = await editor.selections();
     history--;
     look();
@@ -74,74 +92,44 @@ export function PageEditor(props: { vault: Vault; page: OpenPage }) {
         })),
       );
     }
-    let next: typeof mode = lines.length > 0 ? "blocks" : "text";
-    if (next === "text" && (fresh ? props.vault.atStart(selections) : mode === "start")) next = "start";
-    if (next !== mode) {
-      mode = next;
-      bind();
-    }
+    let next: PageMode = lines.length > 0 ? "blocks" : "text";
+    if (next === "text" && (fresh ? props.vault.atStart(selections) : mode() === "start")) next = "start";
+    mode.set(next);
   };
-  const extend = (down: boolean) => () => {
+  const extend = (down: boolean) => {
     const next = props.vault.extend(down);
     if (!next) return editor.run(down ? "selectDown" : "selectUp");
     editor.setSelections(next);
     selections = next;
     show();
   };
-  const copy = () => void Clipboard.writeText(props.vault.copy());
-  const cut = () => {
-    copy();
-    block("delete")();
-  };
-  const paste = async () => {
-    const change = props.vault.paste(await Clipboard.readText(), selections);
-    if (change) apply(change);
-    else editor.run("paste");
-  };
 
-  // 편집기가 스스로 쓰는 키를 앱이 먼저 받으려면 두 옵션이 모두 있어야 한다. 다른
-  // 입력창의 키는 가져가지 않도록 편집기에 포커스가 있는 동안에만 등록한다.
-  const bind = () => {
-    unbind?.();
-    unbind = undefined;
-    if (!focused) return;
-    unbind = keymap.bind(
-      {
-        enter: block("newBlock"),
-        "shift+enter": block("lineBreak"),
-        tab: block("indent"),
-        "shift+tab": block("outdent"),
-        "alt+shift+up": block("moveUp"),
-        "alt+shift+down": block("moveDown"),
-        "shift+up": extend(false),
-        "shift+down": extend(true),
-        "mod+up": fold(true),
-        "mod+down": fold(false),
-        "mod+v": paste,
-        "mod+z": travel("undo"),
-        "mod+shift+z": travel("redo"),
-        ...(mode === "start" && { backspace: block("join") }),
-        ...(mode === "blocks" && {
-          backspace: block("delete"),
-          delete: block("delete"),
-          "mod+c": copy,
-          "mod+x": cut,
-        }),
-      },
-      { when: "always", overFocused: true, repeat: true },
-    );
+  const page: PageContext = {
+    get editor() {
+      return editor;
+    },
+    vault: props.vault,
+    selections: () => selections,
+    apply: (change) => change && apply(change),
+    block: (command) => page.apply(props.vault.run(command, selections)),
+    fold,
+    extend,
+    travel,
   };
-  const focus = (on: boolean) => () => {
-    focused = on;
-    bind();
-  };
-  cleanup(focus(false));
+  const commands = () => [...blockCommands, ...active().flatMap((plugin) => plugin.commands ?? [])];
+  effect(() => {
+    if (!focused()) return;
+    const now = mode();
+    return bindKeys(keyTable(commands().filter((c) => !c.mode || c.mode === now), page));
+  });
+  cleanup(() => focused.set(false));
 
   const save = (text: string) => {
     const change = props.vault.edit(text, history > 0);
     if (change) return apply(change);
     refold();
     show(false);
+    changed();
   };
 
   return (
@@ -160,10 +148,14 @@ export function PageEditor(props: { vault: Vault; page: OpenPage }) {
       softWrap
       lineNumbers={false}
       foldRanges={foldRanges()}
-      decorations={picked()}
+      decorations={decorations()}
+      fontSize={theme().fontSize}
+      lineHeight={theme().lineHeight}
+      indentGuides={false}
+      activeLine={false}
       tabSize={2}
-      onFocus={focus(true)}
-      onBlur={focus(false)}
+      onFocus={() => focused.set(true)}
+      onBlur={() => focused.set(false)}
       onSelectionChange={(event) => {
         selections = event.selections;
         // 실행 취소한 텍스트를 아직 저장하지 않았으면 저장한 뒤에 본다.
@@ -171,6 +163,7 @@ export function PageEditor(props: { vault: Vault; page: OpenPage }) {
       }}
       onChange={({ value }) => save(value)}
       onFoldChange={refolded}
+      onScroll={scrolled}
     />
   );
 }

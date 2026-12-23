@@ -183,6 +183,47 @@ fn position(text: &str, offset: usize) -> Position {
     Position { line: before.matches('\n').count(), column: utf16(&before[start..]) }
 }
 
+/// 선택한 글자마다 앞뒤에 `mark`를 붙인다. 이미 감싸고 있으면 떼어 낸다.
+pub fn wrap(text: &str, selections: &[Selection], mark: &str) -> Change {
+    let page = Page::new(text, &[]);
+    let width = utf16(mark);
+    let mut sorted: Vec<usize> = (0..selections.len()).collect();
+    sorted.sort_by_key(|n| selections[*n].range());
+    let mut edits = Vec::new();
+    let mut out = selections.to_vec();
+    let mut moved = (usize::MAX, 0isize); // 줄과, 그 줄에서 지금까지 밀린 칸
+    for n in sorted {
+        let (start, end) = selections[n].range();
+        let (first, last) = (page.lines[start.line], page.lines[end.line]);
+        let before = &first[..byte_column(first, start.column)];
+        let after = &last[byte_column(last, end.column)..];
+        let wrapped = start != end && before.ends_with(mark) && after.starts_with(mark);
+        let mut edit = |start, end, text: &str| edits.push(Edit { start, end, text: text.to_owned() });
+        let step = if wrapped {
+            edit(Position { column: start.column - width, ..start }, start, "");
+            edit(end, Position { column: end.column + width, ..end }, "");
+            -(width as isize)
+        } else if start == end {
+            edit(start, start, &mark.repeat(2));
+            width as isize
+        } else {
+            edit(start, start, mark);
+            edit(end, end, mark);
+            width as isize
+        };
+        if moved.0 != start.line {
+            moved = (start.line, 0);
+        }
+        let shift = moved.1 + step;
+        out[n] = selections[n].map(|p| Position {
+            line: p.line,
+            column: if p.line == start.line { p.column.saturating_add_signed(shift) } else { p.column },
+        });
+        moved = (end.line, if end.line == start.line { shift + step } else { step });
+    }
+    Change { edits, selections: out, order: Some((0..page.blocks.len()).map(Some).collect()) }
+}
+
 /// Block Selection의 한 묶음. 늘리는 동안 움직이지 않는 쪽과 움직이는 쪽의 Block이다.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Pick {
@@ -980,6 +1021,18 @@ mod tests {
         };
         assert_eq!(order("- 가\n- |나"), [Some(0)]);
         assert_eq!(order("- \n- |나"), [Some(1)]);
+    }
+
+    #[test]
+    fn marks_wrap_and_unwrap() {
+        let check = |before: &str, after: &str| {
+            let (text, selections) = many(before);
+            let change = wrap(&text, &selections, "**");
+            assert_eq!((apply(&text, &change.edits), change.selections), many(after));
+        };
+        check("- 가 «나|\n- «다|", "- 가 **«나|**\n- **«다|**");
+        check("- 가 **«나|** «라|", "- 가 «나| **«라|**");
+        check("- 가«|", "- 가**«|**");
     }
 
     #[test]

@@ -2,6 +2,8 @@
 
 mod command;
 mod outline;
+mod settings;
+mod syntax;
 mod vault;
 
 use std::{collections::VecDeque, path::PathBuf};
@@ -13,6 +15,7 @@ use outline::{Outline, Removed};
 #[native_module("outline-core")]
 fn native(registry: &mut Registry) {
     registry.class::<Vault>();
+    registry.class::<Settings>();
 }
 
 /// 편집기에 띄울 Page.
@@ -87,6 +90,33 @@ pub struct Folding {
     pub folded: Vec<FoldRange>,
 }
 
+/// 서식을 맡은 Plugin마다 하나씩 켜는 문법.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PropEnum)]
+pub enum Syntax {
+    Markdown,
+}
+
+/// 서식의 종류.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PropEnum)]
+pub enum SpanKind {
+    Marker,
+    Heading,
+    Bold,
+    Italic,
+    Strike,
+    Code,
+}
+
+/// 서식이 있는 자리. 서로 겹치지 않는다.
+#[derive(Debug, Clone, JsObject)]
+pub struct Span {
+    /// 이 자리에 걸린 서식. 바깥 것부터.
+    pub kinds: Vec<SpanKind>,
+    /// 헤딩의 단계(1부터). 헤딩이 아니면 0.
+    pub level: u32,
+    pub range: Range,
+}
+
 #[derive(Debug, Clone, Copy, JsObject)]
 pub struct Lines {
     pub first: u32,
@@ -135,8 +165,7 @@ impl Vault {
 
     /// 처음 실행할 때 쓰는 Vault 파일의 경로.
     pub fn default_path() -> Result<String, String> {
-        let home = std::env::var("HOME").map_err(|e| e.to_string())?;
-        Ok(format!("{home}/Library/Application Support/outline-memo/personal.db"))
+        Ok(format!("{}/personal.db", app_dir()?))
     }
 
     /// Page를 연다. `id`가 없거나 그 Page가 없으면 첫 Page를 열고, 하나도 없으면 만든다.
@@ -282,6 +311,18 @@ impl Vault {
         self.write()
     }
 
+    /// 지금 텍스트에서 `syntaxes`의 서식이 있는 자리. `shown` 밖에서는 줄 높이를 바꾸는
+    /// 것만 찾는다.
+    pub fn spans(&self, syntaxes: Vec<Syntax>, shown: Lines) -> Vec<Span> {
+        let on: Vec<syntax::Syntax> = syntaxes.into_iter().map(Into::into).collect();
+        syntax::pieces(&self.text, &on, shown.first as usize..shown.last as usize + 1).into_iter().map(Into::into).collect()
+    }
+
+    /// 선택한 글자를 `mark`로 감싸거나 푼다.
+    pub fn wrap(&mut self, mark: String, selections: Vec<Selection>) -> Result<Change, String> {
+        self.apply(command::wrap(&self.text, &self.positions(&selections), &mark))
+    }
+
     /// 편집기가 알려 온 새 텍스트를 저장한다.
     ///
     /// 편집기가 스스로 줄을 바꿨으면 그 줄을 새 Block으로 만드는 변경을 돌려준다.
@@ -381,6 +422,50 @@ impl Vault {
     }
 }
 
+/// Vault와 분리된 설정 파일 하나.
+#[class]
+pub struct Settings {
+    settings: settings::Settings,
+}
+
+#[class]
+impl Settings {
+    /// `path`의 설정을 연다. 파일이 없으면 빈 설정이다.
+    pub fn new(path: String) -> Self {
+        Settings { settings: settings::Settings::open(PathBuf::from(path)) }
+    }
+
+    /// 처음 실행할 때 쓰는 설정 파일의 경로.
+    pub fn default_path() -> Result<String, String> {
+        Ok(format!("{}/settings.toml", app_dir()?))
+    }
+
+    /// 파일이 바뀌었으면 다시 읽고 `true`.
+    pub fn reload(&mut self) -> bool {
+        self.settings.reload()
+    }
+
+    /// 설정 파일을 읽을 수 없는 이유. 읽을 수 있으면 `null`.
+    pub fn error(&self) -> Option<String> {
+        self.settings.error().map(str::to_owned)
+    }
+
+    /// 설정 전체(JSON).
+    pub fn json(&self) -> String {
+        self.settings.json()
+    }
+
+    /// `keys`가 가리키는 값을 `value`(JSON)로 바꾸고 저장한다. `value`가 없으면 지운다.
+    pub fn set(&mut self, keys: Vec<String>, value: Option<String>) -> Result<(), String> {
+        self.settings.set(&keys, value.as_deref())
+    }
+}
+
+fn app_dir() -> Result<String, String> {
+    let home = std::env::var("HOME").map_err(|e| e.to_string())?;
+    Ok(format!("{home}/Library/Application Support/outline-memo"))
+}
+
 fn caret(at: command::Position) -> Selection {
     Selection { anchor: at.into(), head: at.into() }
 }
@@ -400,6 +485,41 @@ impl From<BlockCommand> for command::Command {
             BlockCommand::MoveDown => Self::MoveDown,
             BlockCommand::Delete => Self::Delete,
             BlockCommand::Join => Self::Join,
+        }
+    }
+}
+
+impl From<Syntax> for syntax::Syntax {
+    fn from(s: Syntax) -> Self {
+        match s {
+            Syntax::Markdown => Self::Markdown,
+        }
+    }
+}
+
+impl From<syntax::Kind> for SpanKind {
+    fn from(k: syntax::Kind) -> Self {
+        match k {
+            syntax::Kind::Marker => Self::Marker,
+            syntax::Kind::Heading(_) => Self::Heading,
+            syntax::Kind::Bold => Self::Bold,
+            syntax::Kind::Italic => Self::Italic,
+            syntax::Kind::Strike => Self::Strike,
+            syntax::Kind::Code => Self::Code,
+        }
+    }
+}
+
+impl From<(command::Position, command::Position, Vec<syntax::Kind>)> for Span {
+    fn from((start, end, kinds): (command::Position, command::Position, Vec<syntax::Kind>)) -> Self {
+        let level = kinds.iter().find_map(|k| match k {
+            syntax::Kind::Heading(level) => Some(u32::from(*level)),
+            _ => None,
+        });
+        Self {
+            kinds: kinds.into_iter().map(Into::into).collect(),
+            level: level.unwrap_or(0),
+            range: Range { start: start.into(), end: end.into() },
         }
     }
 }

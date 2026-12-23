@@ -1,13 +1,16 @@
 import { type App, expect, open, test } from "nsh/test";
-import { Vault } from "outline-core";
+import { Settings, Vault } from "outline-core";
 
 let count = 0;
 /** 이 테스트만 쓰는 Vault 파일. */
 const newVault = () => `.nsh/test-vaults/${Date.now()}-${count++}.db`;
 
+/** Vault마다 따로 쓰는 설정 파일. 사용자의 설정을 읽거나 바꾸지 않게 한다. */
+const settingsOf = (vault: string) => vault.replace(/\.db$/, ".toml");
+
 async function openVault(lastVault: string, lastPage?: string) {
-  const storage: Record<string, string> = lastPage ? { lastVault, lastPage } : { lastVault };
-  const app = await open("./App.tsx", { storage });
+  const storage: Record<string, string> = { lastVault, settings: settingsOf(lastVault), ...(lastPage && { lastPage }) };
+  const app = await open("./App.tsx", { storage, clock: {} });
   await app.waitFor("id:page");
   await app.keyboard.press("cmd+right");
   for (const _ of lines(app)) await app.keyboard.press("down");
@@ -21,6 +24,11 @@ async function openWith(body: string) {
   vault.openPage();
   vault.edit(body);
   return { app: await openVault(path), path };
+}
+/** 앱 밖에서 설정 파일을 고치고, 앱이 알아챌 때까지 기다린다. */
+async function configure(app: App, path: string, keys: string[], value?: unknown) {
+  new Settings(settingsOf(path)).set(keys, JSON.stringify(value));
+  await app.clock?.runFor(1000);
 }
 const saved = (path: string) => new Vault(path).openPage().text;
 const lines = (app: App) => app.texts();
@@ -323,6 +331,52 @@ test("한 줄짜리 글은 커서 자리에 붙는다", async () => {
   expect(lines(app)).toEqual(["- 가가가"]);
 });
 
+test("서식을 입혀도 Marker가 그대로 남고, 커서가 오가도 모양이 바뀌지 않는다", async () => {
+  const body = ["- # 하나", "- ### 셋", "- 앞 **굵게** _기울임_ ~~취소~~ `코드`"];
+  const { app } = await openWith(body.join("\n"));
+  expect(lines(app)).toEqual(body);
+  const style = (text: string) => app.spanStyle(`text:${text}`);
+  const look = () => ["하나", "셋", "앞", "굵게", "기울임", "취소", "코드", "# 하나", "**굵게"].map(style);
+  const before = look();
+  const [one, three, plain, bold, italic, strike, code, hash, stars] = before;
+  expect(one.fontSize).toBeGreaterThan(three.fontSize);
+  expect(three.fontSize).toBeGreaterThan(plain.fontSize);
+  expect(hash.fontSize).toBe(one.fontSize);
+  expect(one.color === three.color).toBe(false);
+  expect(bold.fontWeight).toBeGreaterThan(plain.fontWeight);
+  expect(italic.italic).toBe(true);
+  expect(strike.lineThrough).toBe(true);
+  expect(code.color === plain.color).toBe(false);
+  expect(stars.color === bold.color).toBe(false); // Marker는 옅다
+  for (const key of ["up", "up"]) {
+    await press(app, key);
+    expect(look()).toEqual(before);
+  }
+});
+
+test("고른 글자를 단축키로 굵게 하고 다시 푼다", async () => {
+  const { app, path } = await openWith("- 가나");
+  await press(app, "shift+left", "mod+b");
+  expect(saved(path)).toBe("- 가**나**");
+  await press(app, "mod+b", "mod+i");
+  expect(lines(app)).toEqual(["- 가_나_"]);
+});
+
+test("설정 파일에서 Plugin을 끄면 앱을 다시 켜지 않아도 서식과 단축키가 사라진다", async () => {
+  const { app, path } = await openWith("- **가**");
+  const color = () => app.spanStyle("text:**가").color;
+  const marker = color();
+  await configure(app, path, ["plugins", "markdown"], false);
+  expect(color() === marker).toBe(false);
+  await press(app, "shift+left", "mod+b");
+  expect(saved(path)).toBe("- **가**");
+  await configure(app, path, ["plugins", "markdown"]);
+  await configure(app, path, ["keys", "markdown.bold"], "mod+shift+b");
+  expect(color()).toBe(marker);
+  await press(app, "mod+shift+b");
+  expect(saved(path)).toBe("- **가******");
+});
+
 test("앱을 다시 열면 마지막 Vault와 Page, 내용이 그대로 열린다", async () => {
   const path = newVault();
   const app = await openVault(path);
@@ -335,6 +389,6 @@ test("앱을 다시 열면 마지막 Vault와 Page, 내용이 그대로 열린�
 });
 
 test("Vault를 열 수 없으면 이유를 보여 준다", async () => {
-  const app = await open("./App.tsx", { storage: { lastVault: "App.tsx" } });
+  const app = await open("./App.tsx", { storage: { lastVault: "App.tsx", settings: settingsOf(newVault()) } });
   await app.waitFor("text:/Vault를 열지 못했습니다/");
 });

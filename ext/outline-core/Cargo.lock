@@ -860,7 +860,10 @@ version = "0.1.0"
 dependencies = [
  "nsh-core",
  "rusqlite",
+ "serde_json",
  "tempfile",
+ "toml",
+ "toml_edit",
  "uuid",
 ]
 
