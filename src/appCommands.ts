@@ -3,6 +3,7 @@ import type { Command } from "./commands";
 import { active } from "./plugins";
 import { openSettingsScreen } from "./settingsScreen";
 import { focusEditor, focusSidebar, sidebarFocused } from "./Sidebar";
+import { openSwitcher } from "./switcher";
 import { chooseFolder, current, newFolder, newPage, newSection, openTrash, remove, rename } from "./tree";
 import { pageId, workspace } from "./workspace";
 
@@ -20,6 +21,7 @@ const withTarget = (run: (target: Pick<SidebarRow, "kind" | "id" | "name">) => v
 
 /** 어디에 포커스가 있든 쓰는, 끌 수 없는 명령. */
 export const baseCommands: Command[] = [
+  { id: "app.switcher", title: "빠른 전환", key: "mod+k", run: () => openSwitcher() },
   { id: "app.settings", title: "설정", key: "mod+,", run: openSettingsScreen },
   {
     id: "app.sidebar",

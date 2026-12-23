@@ -1,4 +1,4 @@
-import { keymap } from "nsh";
+import { keymap, signal } from "nsh";
 import type { EditorRef, EditorSelection } from "nsh/base";
 import type { BlockCommand, Change, Vault } from "outline-core";
 import { keyOf } from "./settings";
@@ -15,6 +15,9 @@ export interface PageContext {
   extend(down: boolean): void;
   travel(command: "undo" | "redo"): void;
 }
+
+/** 지금 편집기에 떠 있는 Page. */
+export const currentPage = signal<PageContext | null>(null);
 
 /** 이름과 기본 키가 있는 동작 하나. 키는 설정에서 바꾼다. */
 export interface Command<Context = void> {

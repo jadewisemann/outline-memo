@@ -2,7 +2,7 @@ import { cleanup, computed, effect, signal } from "nsh";
 import { Editor, type EditorDecoration, type EditorFoldRange, type EditorRef, type EditorSelection } from "nsh/base";
 import type { Change, OpenPage, Vault } from "outline-core";
 import { blockCommands } from "./blocks";
-import { bindKeys, keyTable, type PageContext, type PageMode } from "./commands";
+import { bindKeys, currentPage, keyTable, type PageContext, type PageMode } from "./commands";
 import { reserved } from "./keys";
 import { active } from "./plugins";
 import { setFocusEditor } from "./Sidebar";
@@ -133,6 +133,7 @@ export function PageEditor(props: { vault: Vault; page: OpenPage }) {
     const table = keyTable(commands().filter((c) => !c.mode || c.mode === now), page);
     return bindKeys({ ...reserved(), ...table });
   });
+  currentPage.set(page);
   cleanup(() => focused.set(false));
 
   const save = (text: string) => {

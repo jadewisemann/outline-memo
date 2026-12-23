@@ -281,6 +281,13 @@ impl Vault {
         })
     }
 
+    pub fn pages(&self) -> Result<Vec<Page>> {
+        self.db
+            .prepare_cached("SELECT id, name FROM page WHERE deleted_at IS NULL ORDER BY key")?
+            .query_map([], page)?
+            .collect()
+    }
+
     /// `name`을 가리키는 Block. Page 이름 순서로.
     pub fn backlinks(&self, name: &str) -> Result<Vec<Found>> {
         self.db

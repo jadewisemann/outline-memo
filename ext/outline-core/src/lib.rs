@@ -69,6 +69,12 @@ pub struct Found {
     pub text: String,
 }
 
+#[derive(Debug, Clone, JsObject)]
+pub struct PageName {
+    pub id: String,
+    pub name: String,
+}
+
 /// 휴지통에 있는 Page.
 #[derive(Debug, Clone, JsObject)]
 pub struct TrashedPage {
@@ -272,6 +278,17 @@ impl Vault {
             open.caret = command::text_start(&self.text, line).into();
         }
         Ok(open)
+    }
+
+    /// Vault 파일이 있는지.
+    pub fn exists(path: String) -> bool {
+        PathBuf::from(path).is_file()
+    }
+
+    /// 모든 Page. 이름 순서로.
+    pub fn pages(&self) -> Result<Vec<PageName>, String> {
+        let pages = self.vault.pages().map_err(message)?;
+        Ok(pages.into_iter().map(|p| PageName { id: p.id, name: p.name }).collect())
     }
 
     /// 지금 Page를 가리키는 Block.

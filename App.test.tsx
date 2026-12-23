@@ -640,6 +640,39 @@ test("이 Page를 가리키는 Block을 아래에 접어서 모아 보여 준다
   expect(app.count("id:backlinks")).toBe(0);
 });
 
+test("빠른 전환 창에서 Page를 찾아 열거나 새로 만들고, 명령을 부른다", async () => {
+  const { app } = await openWith("- 가");
+  await press(app, "mod+k");
+  await choose(app, "switcher", "회의록");
+  expect(side(app)).toEqual(["시작", "회의록"]);
+  await app.type("id:page", "나");
+  await press(app, "mod+k");
+  await choose(app, "switcher", "시");
+  expect(lines(app)).toEqual(["- 가"]);
+  await press(app, "mod+k");
+  await choose(app, "switcher", ">들여");
+  expect(app.count("id:switcher")).toBe(0);
+  await press(app, "mod+k", "escape");
+  await app.type("id:page", "!");
+  expect(lines(app)).toEqual(["- !가"]);
+});
+
+test("빠른 전환 창에서 Vault를 만들고 오간다", async () => {
+  const { app, path } = await openWith("- 가");
+  const name = path.replace(/^.*\/|\.db$/g, "");
+  await press(app, "mod+k");
+  await app.type("id:switcher-query", `${name}-회사`);
+  await press(app, "down", "enter"); // «새 Page» 다음이 «새 Vault»다
+  expect(app.storage().lastVault).toBe(path.replace(".db", "-회사.db"));
+  expect(lines(app)).toEqual(["- "]);
+  await app.type("id:page", "일");
+  await press(app, "mod+k");
+  await choose(app, "switcher", `${name} vault`);
+  expect(app.storage().lastVault).toBe(path);
+  expect(lines(app)).toEqual(["- 가"]);
+  expect(saved(path.replace(".db", "-회사.db"))).toBe("- 일");
+});
+
 test("앱을 다시 열면 마지막 Vault와 Page, 내용이 그대로 열린다", async () => {
   const path = newVault();
   const app = await openVault(path);
