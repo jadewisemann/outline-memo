@@ -134,7 +134,10 @@ export function PageEditor(props: { vault: Vault; page: OpenPage }) {
     return bindKeys({ ...reserved(), ...table });
   });
   currentPage.set(page);
-  cleanup(() => focused.set(false));
+  cleanup(() => {
+    focused.set(false);
+    if (currentPage() === page) currentPage.set(null);
+  });
 
   const save = (text: string) => {
     const change = props.vault.edit(text, history > 0);

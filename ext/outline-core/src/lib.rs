@@ -1,6 +1,7 @@
 //! 앱의 Core. 화면(TSX)은 `outline-core`에서 [`Vault`]를 가져다 쓴다.
 
 mod command;
+mod document;
 mod highlight;
 mod outline;
 mod settings;
@@ -59,6 +60,14 @@ pub struct SidebarRow {
 pub struct Place {
     pub folder: String,
     pub section: Option<String>,
+}
+
+/// 문단으로 이은 Page.
+#[derive(Debug, Clone, JsObject)]
+pub struct Document {
+    pub text: String,
+    pub spans: Vec<Span>,
+    pub caret: Position,
 }
 
 /// 찾은 Block과 그 Page.
@@ -577,6 +586,29 @@ impl Vault {
     pub fn spans(&self, syntaxes: Vec<Syntax>, shown: Lines) -> Vec<Span> {
         let on: Vec<syntax::Syntax> = syntaxes.into_iter().map(Into::into).collect();
         syntax::pieces(&self.text, &on, shown.first as usize..shown.last as usize + 1).into_iter().map(Into::into).collect()
+    }
+
+    /// 지금 Page를 글머리 기호와 들여쓰기 없이 문단으로 이은 글. `caret`은 편집기의 자리다.
+    pub fn document(&self, syntaxes: Vec<Syntax>, caret: Position) -> Document {
+        let document = document::Document::new(&self.text);
+        let on: Vec<syntax::Syntax> = syntaxes.into_iter().map(Into::into).collect();
+        let spans = syntax::pieces(&self.text, &on, 0..usize::MAX)
+            .into_iter()
+            .map(|(start, end, kinds)| (document.place(start), document.place(end), kinds))
+            .filter(|(start, end, _)| start < end)
+            .map(Into::into)
+            .collect();
+        Document { spans, caret: document.place(caret.into()).into(), text: document.text }
+    }
+
+    /// Plugin이 `target`(Page의 ID)에 적어 둔 값.
+    pub fn data(&self, plugin: String, target: String, key: String) -> Result<Option<String>, String> {
+        self.vault.data(&plugin, &target, &key).map_err(message)
+    }
+
+    /// Plugin의 값을 적는다. `null`이면 지운다.
+    pub fn set_data(&self, plugin: String, target: String, key: String, value: Option<String>) -> Result<(), String> {
+        self.vault.set_data(&plugin, &target, &key, value.as_deref()).map_err(message)
     }
 
     /// 선택한 글자를 `mark`로 감싸거나 푼다.

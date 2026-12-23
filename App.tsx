@@ -1,4 +1,4 @@
-import { effect, mount, signal, Storage, Text, View } from "nsh";
+import { computed, effect, mount, signal, Storage, Text, View } from "nsh";
 import { Window } from "nsh/desktop";
 import { Settings } from "outline-core";
 import { appCommands } from "./src/appCommands";
@@ -23,8 +23,11 @@ async function start() {
 }
 
 function Page() {
+  const view = computed(() => active().find(({ view }) => view?.shown())?.view);
   return () => {
     const now = workspace();
+    const instead = view();
+    if (now && instead) return instead.render(now);
     return now && <PageEditor vault={now.vault} page={now.page} />;
   };
 }

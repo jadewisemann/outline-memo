@@ -759,6 +759,26 @@ test("멀티 커서를 끄면 커서가 늘어나지 않는다", async () => {
   expect(lines(app).filter((line) => line.includes("!")).length).toBe(1);
 });
 
+test("Page를 문단처럼 이어서 읽는다", async () => {
+  const { app, path } = await openWith("- # 제목\n  - **하나**\n    이어서\n- 둘");
+  const ids = () => new Vault(path).search("이어서").map(({ block }) => block);
+  const before = ids();
+  await press(app, "mod+shift+d");
+  expect(app.count("id:page")).toBe(0);
+  expect(lines(app)).toEqual(["# 제목", "**하나**", "이어서", "둘"]); // 빈 줄은 글이 없어 나오지 않는다
+  expect(app.spanStyle("text:제목").fontSize > app.spanStyle("text:이어서").fontSize).toBe(true);
+  expect(app.spanStyle("text:하나").fontWeight).toBe(700);
+  await press(app, "enter", "tab", "backspace");
+  expect(saved(path)).toBe("- # 제목\n  - **하나**\n    이어서\n- 둘");
+  await make(app, "page", "딴 곳"); // 다른 Page는 그대로 편집한다
+  expect(app.count("id:page")).toBe(1);
+  await press(app, "mod+0", "up", "enter");
+  expect(app.count("id:document")).toBe(1);
+  await press(app, "mod+shift+d");
+  expect(lines(app)[0]).toBe("- # 제목");
+  expect(ids()).toEqual(before);
+});
+
 test("앱을 다시 열면 마지막 Vault와 Page, 내용이 그대로 열린다", async () => {
   const path = newVault();
   const app = await openVault(path);

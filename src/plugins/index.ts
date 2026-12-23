@@ -3,8 +3,10 @@ import type { JSX } from "nsh";
 import type { Command, PageCommand } from "../commands";
 import { pluginOn } from "../settings";
 import type { Choice } from "../ui";
+import type { Workspace } from "../workspace";
 import { backlink } from "./backlink";
 import { codeBlock } from "./codeBlock";
+import { documentView } from "./documentView";
 import { link } from "./link";
 import { markdown } from "./markdown";
 import { multiCursor } from "./multiCursor";
@@ -31,10 +33,12 @@ export interface Plugin {
   appCommands?: Command[];
   /** 빠른 전환 창에서 `prefix`로 시작하는 글을 쓰면 대신 찾는다. */
   finder?: { prefix: string; title: string; find(query: string): Choice[] };
+  /** 편집기 대신 보여 줄 화면과, 지금 보여 줄지. */
+  view?: { shown: () => boolean; render: (now: Workspace) => JSX.Element };
   /** 편집기 아래에 보이는 화면. */
   panel?: () => JSX.Element;
 }
 
-export const plugins: Plugin[] = [markdown, task, codeBlock, link, pageLink, backlink, search, multiCursor];
+export const plugins: Plugin[] = [markdown, task, codeBlock, link, pageLink, backlink, search, multiCursor, documentView];
 
 export const active = () => plugins.filter(pluginOn);

@@ -99,6 +99,18 @@ CREATE TRIGGER block_search_update AFTER UPDATE OF text ON block WHEN old.text <
     INSERT INTO block_search (rowid, text) VALUES (new.rowid, new.text);
 END;
 ",
+    "
+CREATE TABLE plugin_data (
+    plugin TEXT NOT NULL,
+    target TEXT NOT NULL,
+    key TEXT NOT NULL,
+    value TEXT NOT NULL,
+    PRIMARY KEY (plugin, target, key)
+) WITHOUT ROWID;
+CREATE TRIGGER page_data_delete AFTER DELETE ON page BEGIN
+    DELETE FROM plugin_data WHERE target = old.id;
+END;
+",
 ];
 
 /// 검색 결과로 보여 줄 Block의 최대 수.
@@ -296,6 +308,30 @@ impl Vault {
             db.execute(&format!("DELETE FROM page WHERE id IN ({old})"), [now - TRASH_MS])?;
             Ok(())
         })
+    }
+
+    /// Plugin이 `target`(Page의 ID)에 적어 둔 값.
+    pub fn data(&self, plugin: &str, target: &str, key: &str) -> Result<Option<String>> {
+        self.db
+            .prepare_cached("SELECT value FROM plugin_data WHERE plugin = ?1 AND target = ?2 AND key = ?3")?
+            .query_row([plugin, target, key], |r| r.get(0))
+            .optional()
+    }
+
+    /// Plugin의 값을 적는다. `None`이면 지운다.
+    pub fn set_data(&self, plugin: &str, target: &str, key: &str, value: Option<&str>) -> Result<()> {
+        match value {
+            Some(value) => self.db.execute(
+                "INSERT INTO plugin_data VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT DO UPDATE SET value = excluded.value",
+                [plugin, target, key, value],
+            ),
+            None => self.db.execute(
+                "DELETE FROM plugin_data WHERE plugin = ?1 AND target = ?2 AND key = ?3",
+                [plugin, target, key],
+            ),
+        }?;
+        Ok(())
     }
 
     /// 띄어 쓴 말이 모두 든 Block. 나중에 만든 것부터.
